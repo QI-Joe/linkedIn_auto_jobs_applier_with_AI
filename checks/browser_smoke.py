@@ -27,7 +27,9 @@ JOBSDB = """
    onclick="show('apply'); return false">Quick Apply</a></div>
 <div hidden id="apply">
 <input id="resume-fileFile" type="file" data-testid="file-input" hidden
-       onchange="this.nextElementSibling.textContent=this.files[0].name"><span></span>
+       onchange="this.nextElementSibling.hidden=false">
+<div hidden><input type="radio" checked id="saved-cv" value="12345678-1234-1234-1234-123456789000">
+<label for="saved-cv">Resume.docx</label></div>
 <input id="coverLetter-fileFile" type="file" data-testid="file-input" hidden
        onchange="this.nextElementSibling.textContent=this.files[0].name"><span></span>
 <button data-testid="continue-button" onclick="show('role-requirements')">Continue</button></div>
@@ -94,9 +96,9 @@ LINKEDIN_SAVED = """
 <button onclick="if(document.getElementById('exp').value==='1' && document.getElementById('language').value==='English' && document.getElementById('yes').checked) advance(this)">Next</button></section>
 <section hidden><h2>Resume</h2><button>Upload resume</button>
 <div><p>stale.docx</p><input type="radio" name="resume" checked></div>
-<div><p>original.docx</p><input type="radio" name="resume" id="cv"><label for="cv">Select</label></div>
+<div><p>Resume.docx</p><input type="radio" name="resume" id="cv"><label for="cv">Select</label></div>
 <button onclick="if(cv.checked) advance(this)">Review</button></section>
-<section hidden><p>original.docx</p>
+<section hidden><p>Resume.docx</p>
 <button onclick="document.title='SENT'; this.parentNode.innerHTML='<h3>Your application was sent</h3>'">Submit application</button>
 </section></aside>
 <script>
@@ -110,7 +112,7 @@ function advance(button) {
 
 
 def verify(driver: webdriver.Chrome, root: Path) -> None:
-    cv = root / "sample.docx"
+    cv = root / "Resume.docx"
     Document().save(cv)
     letter = root / "cover.docx"
     Document().save(letter)
@@ -152,7 +154,7 @@ def verify(driver: webdriver.Chrome, root: Path) -> None:
     answers = {"Years?": "1", "Language?": "English", "Can you start?": "Yes"}
     with patch.object(driver, "get", local_page), patch.object(type(driver), "current_url", job.link), \
          patch("src.linkedin.resume_cache.remote_digest", side_effect=lambda d, row: (
-             package.checksum if "original.docx" in row.text else "different")):
+             package.checksum if "Resume.docx" in row.text else "different")):
         assert review(driver, history, package, True, 2, cache_only=True) == "NEEDS_REVIEW"
         assert driver.find_element("id", "exp").get_attribute("value") == ""
         wrong = dict(answers, **{"Language?": "Unknown"})
@@ -165,7 +167,7 @@ def verify(driver: webdriver.Chrome, root: Path) -> None:
     with patch.object(driver, "get", local_page), patch.object(type(driver), "current_url", job.link):
         assert review(driver, history, package, True, 2, cache_only=True) == "NEEDS_REVIEW"
         assert not driver.find_element("id", "resume-input").get_attribute("value")
-        assert review(driver, history, package, False, 1) == "NEEDS_REVIEW"
+        assert review(driver, history, package, False, 1, cache_only=True) == "NEEDS_REVIEW"
         assert history.get("linkedin", "42").apply_method == "Easy Apply"
         assert review(driver, history, package, True, 2) == "SUCCESS"
         assert history.get("linkedin", "42").apply_method == "Applied"

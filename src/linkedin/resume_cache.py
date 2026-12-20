@@ -7,7 +7,7 @@ from selenium.webdriver.remote.webelement import WebElement
 from selenium.webdriver.support.ui import WebDriverWait
 
 from src.linkedin.scraper import resume_rows
-from src.preparation.materials import digest
+from src.preparation.attachments import resume_name
 
 
 def remote_digest(driver: WebDriver, row: WebElement) -> str:
@@ -30,25 +30,13 @@ def remote_digest(driver: WebDriver, row: WebElement) -> str:
     """, links[0])
 
 
-def known_names(source: Path, checksum: str) -> set[str]:
-    # 包内文件统一叫 Resume.pdf。只有内容相同的本地原件才可提供别名。
-    names = {source.name, "Resume-" + checksum[:16] + source.suffix}
-    for path in Path("document_folder").glob("*" + source.suffix):
-        if path.is_file() and not path.is_symlink() and digest(path) == checksum:
-            names.add(path.name)
-    return names
-
-
 def select_saved(driver: WebDriver, dialog: WebElement, source: Path, checksum: str) -> str:
     rows = resume_rows(dialog)
     if not rows:
         return ""
-    names = known_names(source, checksum)
-    # 历史文件可能已改名，优先同名和当前选中项，最终只认内容。
-    candidates = [row for row in rows if row[0].lower().endswith(source.suffix.lower())]
-    for name, radio, row in sorted(candidates, key=lambda item: (item[0] not in names, not item[1].is_selected())):
-        if sum(n == name for n, _, _ in rows) != 1:
-            continue
+    # 仅复用对外文件名规范且站内内容摘要相同的版本。
+    candidates = [item for item in rows if item[0] == resume_name(source)]
+    for name, radio, row in candidates:
         if not radio.is_enabled() or remote_digest(driver, row) != checksum:
             continue
         if not radio.is_selected():
@@ -62,7 +50,8 @@ def select_saved(driver: WebDriver, dialog: WebElement, source: Path, checksum: 
                 continue
 
         def selected(_: WebDriver) -> bool:
-            return [n for n, r, _ in resume_rows(dialog) if r.is_selected()] == [name]
+            active = [r for _, r, _ in resume_rows(dialog) if r.is_selected()]
+            return active == [radio]
         WebDriverWait(driver, 6).until(selected)
         return name
     return ""

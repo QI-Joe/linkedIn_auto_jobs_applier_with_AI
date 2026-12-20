@@ -68,6 +68,7 @@ class Task:
                          platform=self.plan.platform, keyword=self.keyword, job_id=key,
                          title=job.title, company=job.company, category=decision.category, reason=decision.reason,
                          model=MODELS[self.plan.model][1] if decision.score is not None else None,
+                         resume=decision.resume if decision.passed else None,
                          score=decision.score, threshold=decision.threshold, passed=decision.passed)
             try:
                 self.audit_path.parent.mkdir(parents=True, exist_ok=True)
@@ -79,6 +80,19 @@ class Task:
             self.scores[key] = decision
             self.note(f"{decision.label} · {key} {job.title} / {job.company} · {decision.reason}",
                       "ok" if decision.passed else "info")
+
+    def attachment(self, job: Job, choice: str, message: str) -> None:
+        """保留附件阶段的回读证据，不保存简历内容或雇主答案。"""
+        key = job.get_platform_data("job_id")
+        self.note(f"{key} · {choice} · {message}")
+        if self.audit_path:
+            row = dict(time=datetime.now().astimezone().isoformat(), platform=job.platform,
+                       job_id=key, resume=choice, message=message)
+            try:
+                with self.audit_path.with_suffix(".attachments.jsonl").open("a", encoding="utf-8") as log:
+                    log.write(json.dumps(row, ensure_ascii=False) + "\n")
+            except OSError:
+                self.note("附件记录未能保存，请核对本轮工作台", "warn")
 
     def follow_up(self, job: Job, reason: str) -> None:
         """只生成核实过的平台详情链接，页面里的外部 URL 不能直接进入工作台。"""

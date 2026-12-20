@@ -3,10 +3,12 @@ import argparse
 import json
 import re
 import tempfile
+import shutil
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from src.jobsdb.letter import base_letter
+from src.preparation.attachments import letter_name
 from lxml import html
 from pypdf import PdfReader
 from selenium.common.exceptions import WebDriverException
@@ -29,11 +31,14 @@ def prepare_letter(op: CoverLetterPDF, job: Job) -> None:
     root = Path(op.out_dir)
     root.mkdir(exist_ok=True, parents=True)
     folder = Path(tempfile.mkdtemp(dir=root, prefix="job-")).resolve()
+    staged = folder / "Resume.pdf"
+    shutil.copyfile(op.resume_path, staged)
+    op.resume_path = str(staged)
     with tempfile.TemporaryDirectory(dir=folder) as tmp:
         template = Path(tmp) / "template.docx"
         doc.save(template)
         op.pdf = op.word_replace_to_pdf_win(template, {"[[company]]": job.company, "[[job_title]]": job.title},
-                                           folder, "Cover Letter-" + folder.name[4:])
+                                           folder, Path(letter_name(job.company)).stem)
     reader = PdfReader(op.pdf)
     text = " ".join(" ".join(p.extract_text() for p in reader.pages).split())
     if len(reader.pages) != 1 or "[[" in text or job.title not in text or job.company not in text:

@@ -16,12 +16,12 @@ from src.jobsdb.scraper import checked_continue, step
 from src.linkedin.questions import load_answers
 from src.linkedin.review import Package, review
 from src.panel.config import DAILY_LIMIT
-from src.panel.documents import render_letter
-from src.panel.runner import Pause
+from src.panel.documents import letter_style, render_letter, resume_source
+from src.panel.answers import supported_answer
+from src.panel.runner import Pause, Task
 from src.preparation.history import JobHistory
-from src.preparation.materials import check_resume, digest
+from src.preparation.materials import digest
 from src.utils.job import Job
-from src.utils.strings import DOCUMENT_STYLE
 from src.utils.ui_ready import action_ready
 
 
@@ -43,18 +43,21 @@ def missing_questions(questions: list[dict], answers: dict) -> Review | None:
     return Review("雇主问题待确认 · " + " / ".join(missing)) if missing else None
 
 
-def jobsdb(driver: WebDriver, db: JobHistory, job: Job, guard: Callable[[], None]) -> str | Review:
+def jobsdb(driver: WebDriver, db: JobHistory, job: Job, guard: Callable[[], None],
+          task: Task, choice: str) -> str | Review:
     key = job.get_platform_data("job_id")
     bot = JobsDBEasyApplier(driver, None, [], None, None, db.path)
     bot.daily_limit = DAILY_LIMIT
-    bot.cache_only = True
+    bot.cache_only = False  # 每个内容版本只允许首次上传，失败保留占位。
     bot._listing_url = job.link
     op = bot.cover_letter_operator
-    render_letter(driver, op, job)
+    render_letter(driver, op, job, choice)
+    task.attachment(job, choice, f"已生成 {letter_style(choice, job.title)} 版 {op.pdf.name}")
     guard()
     open_draft(bot, job)
     guard()
     bot.document_page_control()
+    task.attachment(job, choice, f"已选 Resume.pdf · 已上传 {op.pdf.name}")
     wait = WebDriverWait(driver, 25)
     stage = wait.until(lambda d: step(d, key))
     guard()
@@ -63,6 +66,13 @@ def jobsdb(driver: WebDriver, db: JobHistory, job: Job, guard: Callable[[], None
         answers = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
         form = wait.until(lambda d: d.find_element(By.TAG_NAME, "form"))
         questions = fill_questions(html.fromstring(form.get_attribute("outerHTML")), {})
+        for item in questions:
+            label = item["question"]
+            if label and label not in answers:
+                value = supported_answer(label, item["options"], item["type"])
+                if value:
+                    answers[label] = value
+                    task.note(f"{key} · 已按履历匹配 · {label[:150]}")
         pending = missing_questions(questions, answers)
         if pending:
             return pending
@@ -77,27 +87,33 @@ def jobsdb(driver: WebDriver, db: JobHistory, job: Job, guard: Callable[[], None
     button = buttons[0]
     if not action_ready(driver, button, "Submit application"):
         return "NEEDS_REVIEW"
+    task.attachment(job, choice, f"审阅页已核对 Resume.pdf 和 {op.pdf.name}")
     bot.allow_submit = True
     return bot.submit_review(button, before_submit=guard)
 
 
-def linkedin(driver: WebDriver, db: JobHistory, job: Job, guard: Callable[[], None]) -> str:
-    resume = Path("document_folder") / (DOCUMENT_STYLE["B"][0] + ".pdf")
-    check_resume(resume)
+def linkedin(driver: WebDriver, db: JobHistory, job: Job, guard: Callable[[], None],
+          task: Task, choice: str) -> str:
+    resume = resume_source(choice)
+    task.attachment(job, choice, "LinkedIn · 已选择 Resume.pdf · 本流程仅提交简历")
     package = Package(job, resume, digest(resume))
     key = job.get_platform_data("job_id")
     path = Path("env/linkedin") / f"{key}.json"
     answers = load_answers(path if path.exists() else None, key)
     guard()
-    return review(driver, db, package, True, DAILY_LIMIT, cache_only=True, answers=answers, before_submit=guard)
+    return review(driver, db, package, True, DAILY_LIMIT, cache_only=False, answers=answers,
+                  before_submit=guard, resolver=supported_answer)
 
 
-def send(driver: WebDriver, db: JobHistory, job: Job, guard: Callable[[], None]) -> str | Review:
+def send(driver: WebDriver, db: JobHistory, job: Job, guard: Callable[[], None],
+          task: Task, choice: str) -> str | Review:
     home = driver.current_window_handle
     try:
         guard()
         submit = jobsdb if job.platform == "jobsdb" else linkedin
-        result = submit(driver, db, job, guard)
+        result = submit(driver, db, job, guard, task, choice)
+        if result == "SUCCESS":
+            task.attachment(job, choice, "已收到平台提交成功回执")
     except Exception:
         # 点击后驱动可能中断。占位记录优先于其他错误，避免重复投递。
         current = db.get(job.platform, job.get_platform_data("job_id"))

@@ -157,7 +157,7 @@ $("form").onsubmit=e=>{
   const start=()=>sync("start",plan);
   if(!plan.submit) return start();
   ask("确认启动真实投递？",names[site]+(plan.headless?" · 无头":" · 有头")+" · "+duration(plan.hours)+" · 最多 "+plan.target+" 份\n"+
-    plan.keywords.join(" → ")+"\n\n会向雇主发送申请，可能受平台自动化规则限制。关闭网页后仍在后台运行。",start);
+    plan.keywords.join(" → ")+"\n\n会向雇主发送申请。首次使用的简历版本可能上传为 Resume.pdf。JobsDB 会另附带公司名的求职信。关闭网页后仍在后台运行。",start);
 };
 $("stop").onclick=()=>sync("stop",{id:last.id});
 $("resume").onclick=()=>sync("resume",{id:last.id});

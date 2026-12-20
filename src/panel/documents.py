@@ -2,15 +2,20 @@
 from base64 import b64decode
 from html import escape
 from pathlib import Path
+import re
+import shutil
 from tempfile import mkdtemp
 from unicodedata import normalize
 
+from docx import Document
 from pypdf import PdfReader
 from selenium.webdriver.remote.webdriver import WebDriver
 import yaml
 
 from src.jobsdb.letter import base_letter
+from src.preparation.attachments import letter_name, resume_name
 from src.preparation.materials import check_resume
+from src.utils.strings import DOCUMENT_STYLE
 from src.utils.coverLetter import CoverLetterPDF
 from src.utils.job import Job
 
@@ -34,17 +39,68 @@ def validate_letter(path: Path, job: Job) -> None:
         raise LetterCheckError("求职信公司名称不符")
 
 
-def render_letter(driver: WebDriver, op: CoverLetterPDF, job: Job) -> None:
-    doc = base_letter(op)
-    check_resume(Path(op.resume_path))
+STYLES = {"AI": "A", "Software": "B", "Chinese": "F"}
+
+
+def resume_source(choice: str, root: Path = Path("document_folder")) -> Path:
+    source = root / (DOCUMENT_STYLE[STYLES[choice]][0] + ".pdf")
+    check_resume(source)
+    return source
+
+
+def letter_style(choice: str, title: str) -> str:
+    if choice == "AI":
+        for key, pattern in [("C", r"blockchain|web3|區塊鏈|区块链"),
+                             ("D", r"data (?:engineer|platform|warehouse)|數據工程|数据工程"),
+                             ("E", r"fintech|financial technology|金融科技")]:
+            if re.search(pattern, title, re.I):
+                return key
+    return STYLES[choice]
+
+
+def paragraphs(op: CoverLetterPDF, style: str) -> list[str]:
+    """使用本地模板及核对过的固定段落，不把简历发给模型改写。"""
+    if style == "B":
+        return [p.text for p in base_letter(op).paragraphs]
+    ref = DOCUMENT_STYLE[style][1]
+    doc = Document(op._resolve_cover_letter_template_path(ref))
+    lines = [p.text for p in doc.paragraphs]
+    if style == "F":
+        if len(lines) != 13 or "JoJo Ventures" not in lines[4]:
+            raise LetterCheckError("中文求职信模板需要复核")
+        return [lines[1], "我希望申请贵司的[[job_title]]岗位。我在香港理工大学学习人工智能与大数据计算，并参与了语言模型和图神经网络研究。",
+                lines[4], lines[6], lines[8], "感谢您审阅我的申请，期待有机会进一步介绍相关项目。"]
+    if style in {"C", "D", "E"}:
+        # 原 D 模板会把目标岗位名填成过去实习的职称，仅选用核实过的项目段落。
+        focus = lines[3].split("My work as a research assistant")[0].strip().replace("explainable tools like Sharply", "model explanation techniques")
+        if not focus or "[[" in focus:
+            raise LetterCheckError("技术方向模板需要复核")
+        result = paragraphs(op, "A")
+        result[2] = focus
+        return result
+    if len(lines) != 7 or "For AI-Care," not in lines[3] or "JoJo Ventures" not in lines[4]:
+        raise LetterCheckError("AI 求职信模板需要复核")
+    return ["Dear [[company]] Hiring Team,",
+            "I am applying for the [[job_title]] position at [[company]]. My work combines applied machine "
+            "learning research at The Hong Kong Polytechnic University with the development of AI applications.",
+            "I worked on language model fine-tuning and quantization for large-scale text analysis. "
+            "I also implemented graph neural network baselines and evaluated them on time-series data.",
+            "For AI-Care," + lines[3].split("For AI-Care,", 1)[1], lines[4],
+            "Thank you for considering my application. I would welcome the opportunity to discuss how "
+            "my research and engineering experience could contribute to your team."]
+
+
+def render_letter(driver: WebDriver, op: CoverLetterPDF, job: Job, choice: str) -> None:
+    lines = paragraphs(op, letter_style(choice, job.title))
+    source = resume_source(choice, Path(op.input_docx_folder))
     profile = yaml.safe_load(Path("env/plain_text_resume.yaml").read_text(encoding="utf8"))["personal_information"]
     name = escape(f'{profile["name"]} {profile["surname"]}'.strip())
     email = escape(profile["email"].strip())
     if not name or "@" not in email:
         raise ValueError("求职信缺少联系信息")
     body = []
-    for paragraph in doc.paragraphs:
-        text = paragraph.text.replace("[[company]]", job.company).replace("[[job_title]]", job.title)
+    for paragraph in lines:
+        text = paragraph.replace("[[company]]", job.company).replace("[[job_title]]", job.title)
         if text.strip():
             body.append("<p>" + escape(text) + "</p>")
     markup = """<!doctype html><meta charset="utf-8"><style>
@@ -55,7 +111,8 @@ def render_letter(driver: WebDriver, op: CoverLetterPDF, job: Job) -> None:
       p{margin:0 0 11pt}
     </style>"""
     markup += f"<header><small>{email}</small><b>{name}</b></header>" + "".join(body)
-    markup += f"<p>Yours sincerely,<br>{name}</p>"
+    closing = "此致，敬礼" if choice == "Chinese" else "Yours sincerely,"
+    markup += f"<p>{closing}<br>{name}</p>"
     home = driver.current_window_handle
     driver.switch_to.new_window("tab")
     try:
@@ -69,6 +126,9 @@ def render_letter(driver: WebDriver, op: CoverLetterPDF, job: Job) -> None:
     root = Path(op.out_dir).resolve()
     root.mkdir(exist_ok=True, parents=True)
     folder = Path(mkdtemp(dir=root, prefix="job-"))
-    op.pdf = folder / f"Cover Letter-{folder.name[4:]}.pdf"
+    staged = folder / resume_name(source)
+    shutil.copyfile(source, staged)
+    op.resume_path = str(staged)
+    op.pdf = folder / letter_name(job.company)
     op.pdf.write_bytes(b64decode(pdf["data"]))
     validate_letter(op.pdf, job)

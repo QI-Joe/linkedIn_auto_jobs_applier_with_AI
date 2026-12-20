@@ -71,7 +71,7 @@ class LinkedInTests(unittest.TestCase):
             dialog.find_elements.return_value = []
             button.text = "Review"
             finish.text = "Submit application"
-            dialog.text = package.resume.name
+            dialog.text = "old.pdf"
             field = Mock()
             def attach(path: str) -> None:
                 self.assertEqual(digest(Path(path)), package.checksum)
@@ -86,9 +86,11 @@ class LinkedInTests(unittest.TestCase):
                 dom.changed_step.return_value = True
                 dom.needs_input.return_value = False
                 dom.resume_step.return_value = True
+                dom.resume_rows.return_value = []
                 dom.resume_input.return_value = field if field_present else None
                 dom.sent_notice.side_effect = [False, True]
-                result = review(self.browser, self.history, package, enabled, 2)
+                with patch("src.linkedin.review.UploadRecord"):
+                    result = review(self.browser, self.history, package, enabled, 2)
             self.assertEqual(result, expected)
             self.assertEqual(finish.click.call_count, int(expected == "SUCCESS"))
 

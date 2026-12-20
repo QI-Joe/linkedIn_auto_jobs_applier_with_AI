@@ -1,4 +1,5 @@
 """仅按岗位专属的确认表填写标准控件，未知问题交给人工。"""
+from collections.abc import Callable
 import json
 import unicodedata
 from pathlib import Path
@@ -35,7 +36,11 @@ def label_for(container: WebElement, field: WebElement) -> WebElement | None:
     return labels[0] if len(labels) == 1 else None
 
 
-def complete_step(dialog: WebElement, answers: dict[str, str], resume: bool) -> bool:
+Resolver = Callable[[str, list[str], str], str | list[str] | None]
+
+
+def complete_step(dialog: WebElement, answers: dict[str, str], resume: bool,
+                  resolver: Resolver | None = None) -> bool:
     """先核实整页有唯一答案才填写。不改联系方式、勾选声明或猜测问题。"""
     fields = dialog.find_elements(By.CSS_SELECTOR, 'input:not([type=hidden]):not([type=file]),select,textarea')
     if not fields:
@@ -51,11 +56,12 @@ def complete_step(dialog: WebElement, answers: dict[str, str], resume: bool) -> 
         radios = [r for _, r, _ in resume_rows(dialog)]
         return all(field in radios for field in fields)
 
+    answers = dict(answers)
     planned = {}
     for field, kind in zip(fields, types):
         if not field.is_enabled():
             return False
-        if kind == "radio":
+        if kind in {"radio", "checkbox"}:
             groups = field.find_elements(By.XPATH, "./ancestor::fieldset[1]")
             if not groups:
                 return False
@@ -64,13 +70,32 @@ def complete_step(dialog: WebElement, answers: dict[str, str], resume: bool) -> 
                 return False
             prompt = legends[0].text.strip()
             choice = label_for(groups[0], field)
-            if not choice or prompt not in answers:
+            if not choice:
                 return False
             # 每组只处理一次。重复题干和重复选项均拒绝。
-            radios = groups[0].find_elements(By.CSS_SELECTOR, 'input[type="radio"]')
+            radios = groups[0].find_elements(By.CSS_SELECTOR, f'input[type="{kind}"]')
+            if not radios:
+                return False
             if field != radios[0]:
                 continue
             options = [(r, label_for(groups[0], r)) for r in radios]
+            if kind == "checkbox":
+                if not resolver or prompt in answers or prompt in planned or any(not label for _, label in options):
+                    return False
+                labels = [label.text.strip() for _, label in options]
+                selected = resolver(prompt, labels, kind)
+                if not isinstance(selected, list) or not selected or len(set(labels)) != len(labels):
+                    return False
+                if not set(selected).issubset(labels):
+                    return False
+                planned[prompt] = (kind, options, selected)
+                continue
+            if prompt not in answers and resolver:
+                value = resolver(prompt, [label.text.strip() for _, label in options if label], "radio")
+                if isinstance(value, str):
+                    answers[prompt] = value
+            if prompt not in answers:
+                return False
             matches = [(r, label) for r, label in options if label and label.text.strip() == answers[prompt]]
             if len(matches) != 1:
                 return False
@@ -80,6 +105,11 @@ def complete_step(dialog: WebElement, answers: dict[str, str], resume: bool) -> 
             if not label:
                 return False
             prompt = label.text.strip()
+            if prompt not in answers and resolver and kind in {"select-one", "number"}:
+                choices = [o.text.strip() for o in Select(field).options if o.is_enabled()] if kind == "select-one" else []
+                value = resolver(prompt, choices, "select" if kind == "select-one" else "number")
+                if isinstance(value, str):
+                    answers[prompt] = value
             if prompt not in answers:
                 return False
             target = None
@@ -94,7 +124,14 @@ def complete_step(dialog: WebElement, answers: dict[str, str], resume: bool) -> 
             return False
         planned[prompt] = (kind, field, target)
     for prompt, (kind, field, target) in planned.items():
-        if kind == "radio":
+        if kind == "checkbox":
+            for control, label in field:
+                wanted = label.text.strip() in target
+                if control.is_selected() != wanted:
+                    label.click()
+                if control.is_selected() != wanted:
+                    return False
+        elif kind == "radio":
             if not field.is_selected():
                 target.click()
             if not field.is_selected():

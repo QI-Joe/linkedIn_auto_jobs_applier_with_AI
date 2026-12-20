@@ -41,16 +41,15 @@ class LinkedInCacheTests(unittest.TestCase):
         row.find_elements.return_value = [label]
         item = ("renamed.pdf", radio, row)
         with patch("src.linkedin.resume_cache.resume_rows") as rows, \
-             patch("src.linkedin.resume_cache.remote_digest") as remote, \
-             patch("src.linkedin.resume_cache.known_names", return_value={"Resume.pdf"}):
+             patch("src.linkedin.resume_cache.remote_digest") as remote:
             args = (driver, Mock(), Path("Resume.pdf"), "abc")
             rows.return_value = [item, item]
             self.assertFalse(select_saved(*args))
             remote.assert_not_called()
-            rows.return_value = [item]
+            rows.return_value = [("Resume.pdf", radio, row)]
             remote.return_value = "different"
             self.assertFalse(select_saved(*args))
             label.click.assert_not_called()
             remote.return_value = "abc"
-            self.assertEqual(select_saved(*args), "renamed.pdf")
+            self.assertEqual(select_saved(*args), "Resume.pdf")
             label.click.assert_called_once()

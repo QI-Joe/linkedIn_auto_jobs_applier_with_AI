@@ -11,6 +11,7 @@ from src.panel.models import Screen
 from src.panel.runner import Pause, QuotaReached, Task
 from src.panel.screening import Decision
 from src.panel.search import expiry
+from src.preparation.attachments import CacheConflict
 from src.preparation.history import DEFAULT_HISTORY, JobHistory, onsite_eligible
 from src.utils.job import Job
 
@@ -89,13 +90,13 @@ def process(task: Task, driver: WebDriver, db: JobHistory, screen: Screen,
     from src.panel.apply import Review, send
     from src.panel.documents import LetterCheckError
     try:
-        result = send(driver, db, job, guard)
+        result = send(driver, db, job, guard, task, decision.resume)
+    except CacheConflict as exc:
+        raise Pause(f"{key} · {decision.resume} · {exc}") from None
     except LetterCheckError as exc:
         result = Review(str(exc))
     except (TimeoutException, ValueError) as exc:
         browser.inspect_page(driver, plan.platform)
-        if "站内未找到唯一可核验的简历" in str(exc):
-            raise Pause("未找到可核验的站内缓存简历，未上传新简历") from None
         result = "NEEDS_REVIEW"
     if result == "SUCCESS":
         task.record(key, "sent")

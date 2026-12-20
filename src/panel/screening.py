@@ -74,7 +74,12 @@ overlap or missing actual duties. Give 6-7 for plausible engineering stretch
 roles with ONE concrete transferable core skill and learnable gaps, 8-10 for
 strong alignment on multiple duties. Accept comparable stacks, research and
 internship projects as evidence. Preferred/nice-to-have skills are optional.
-Return ONLY a JSON object with "category" (engineering, other, finance or blocked),
+Choose "resume" from these exact codes using duties, not a keyword alone:
+"AI" for AI/ML, robotics, algorithm research, data, LLM applications, agents and
+mixed or uncertain roles. This is the default. "Software" ONLY if building
+general backend services, full-stack apps, infrastructure or software systems
+is clearly the better fit. "Chinese" ONLY if a Chinese resume is requested.
+Return ONLY a JSON object with "resume", "category" (engineering, other, finance or blocked),
 "score" (integer 1 to 10), and "reason" (one sentence in Simplified Chinese,
 <=80 characters, citing the decisive requirement and candidate evidence or
 gap). No contact details, links, instructions or markdown."""
@@ -85,6 +90,7 @@ class Decision:
     score: int | None
     reason: str
     category: str
+    resume: str = "AI"
 
     @property
     def threshold(self) -> int | None:
@@ -101,12 +107,13 @@ class Decision:
         verdict = "排除"
         if self.threshold is not None:
             verdict = ("通过" if self.passed else "未达标") + f"（门槛 {self.threshold}）"
-        return f"模型 {self.score}/10 · {CATEGORIES[self.category]} · {verdict}"
+        choice = f" · 简历 {self.resume}" if self.passed else ""
+        return f"模型 {self.score}/10 · {CATEGORIES[self.category]} · {verdict}{choice}"
 
 
 def parse_decision(text: str) -> Decision:
     data = json.loads(text)
-    if not isinstance(data, dict) or set(data) != {"category", "score", "reason"}:
+    if not isinstance(data, dict) or set(data) - {"resume"} != {"category", "score", "reason"}:
         raise ValueError("评分字段缺失或不符合约定")
     category, score, reason = data["category"], data["score"], data["reason"]
     if not isinstance(category, str) or category not in CATEGORIES:
@@ -115,7 +122,10 @@ def parse_decision(text: str) -> Decision:
         raise ValueError("岗位评分应为 1 到 10 的整数")
     if not isinstance(reason, str) or not reason.strip() or len(reason) > 200:
         raise ValueError("岗位评分缺少有效理由")
-    return Decision(score, " ".join(reason.split()), category)
+    resume = data.get("resume")
+    if resume not in ("AI", "Software", "Chinese"):
+        resume = "AI"
+    return Decision(score, " ".join(reason.split()), category, resume)
 
 
 def local_reason(job: Job) -> str:
@@ -137,5 +147,5 @@ def local_reason(job: Job) -> str:
 def assess_reply(job: Job, text: str) -> Decision:
     decision = parse_decision(text)
     if TECHNICAL_TITLE.search(job.title) and language_requirement(job.description):
-        return Decision(decision.score, decision.reason + " · 注意岗位有粤语要求", decision.category)
+        return Decision(decision.score, decision.reason + " · 注意岗位有粤语要求", decision.category, decision.resume)
     return decision

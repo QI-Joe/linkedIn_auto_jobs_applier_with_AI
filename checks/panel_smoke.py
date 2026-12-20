@@ -31,20 +31,21 @@ DETAIL = """
 <a data-automation="job-detail-apply" href="https://hk.jobsdb.com/job/123/apply"
    onclick="show('apply'); return false">Quick Apply</a></div>
 <div hidden id="apply">
-<input type="radio" id="saved"><label for="saved">Resume-test.pdf</label>
+<input type="radio" id="saved" value="12345678-1234-1234-abcd-000000000000"><label for="saved">Resume.pdf</label>
 <input id="resume-fileFile" type="file" data-testid="file-input" hidden>
 <input id="coverLetter-fileFile" type="file" data-testid="file-input" hidden
        onchange="this.nextElementSibling.textContent=this.files[0].name"><span></span>
 <button data-testid="continue-button" onclick="show('apply/profile')">Continue</button></div>
 <div hidden id="apply/profile"><span data-automation="add-role">Add role</span>
 <button data-testid="continue-button" onclick="show('apply/review')">Continue</button></div>
-<div hidden id="apply/review"><span data-testid="resume-upload">Resume-test.pdf</span>
+<div hidden id="apply/review"><span data-testid="resume-upload">Resume.pdf</span>
 <span data-testid="cover-letter-upload"></span>
 <button data-testid="review-submit-application" onclick="show('apply/success')">Submit application</button></div>
 <script>
 function show(id) {
   if (id === 'apply/review') {
     const fields = document.querySelectorAll('input[type=file]');
+    if (fields[1].files[0].name!=="Cover Letter - Example.pdf") throw Error();
     if (fields[0].files.length || !document.querySelector('#saved').checked) throw Error();
     document.querySelector('[data-testid="cover-letter-upload"]').textContent = fields[1].files[0].name;
   }
@@ -70,8 +71,11 @@ def verify(driver: WebDriver, temp: Path, platform: str) -> None:
     history = JobHistory(temp / "mock.sqlite3")
     resume = Path("document_folder") / (DOCUMENT_STYLE["B"][0] + ".pdf")
     checksum = digest(resume)
-    saved = temp / "Resume-test.pdf"
-    saved.write_bytes(resume.read_bytes())
+    from src.preparation.attachments import UploadRecord
+    if platform == "jobsdb":
+        record = UploadRecord(platform, resume, temp / "resume_versions")
+        record.reserve()
+        record.confirm("12345678-1234-1234-abcd-000000000000")
     navigate = driver.get
     url = ""
 
@@ -105,13 +109,12 @@ def verify(driver: WebDriver, temp: Path, platform: str) -> None:
          patch.object(type(driver), "current_url", new_callable=PropertyMock, side_effect=current), \
          patch.object(pipeline, "DEFAULT_HISTORY", history.path), \
          patch.object(pipeline.browser, "open_browser", return_value=nullcontext(driver)), \
-         patch("src.panel.models.Screen.evaluate", return_value=Decision(9, "技能匹配", "engineering")), \
+         patch("src.panel.models.Screen.evaluate", return_value=Decision(9, "技能匹配", "engineering", "Software")), \
          patch("src.panel.models.Screen.__init__", return_value=None), \
          patch("src.utils.coverLetter.CoverLetterPDF.__init__", pdf_dir), \
-         patch("src.jobsdb.resume_cache.match_cached", return_value=saved), \
          patch("src.panel.apply.load_answers", return_value={"Years?":"1","Language?":"English","Can you start?":"Yes"}), \
          patch("src.linkedin.resume_cache.remote_digest", side_effect=lambda d, row: (
-             checksum if "original.pdf" in row.text else "different")):
+             checksum if "Resume.pdf" in row.text else "different")):
         pipeline.cycle(task)
     assert task.counts["sent"] == 1, task.snapshot()
     key = "123" if platform == "jobsdb" else "42"

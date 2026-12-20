@@ -14,8 +14,9 @@ from selenium.webdriver.support.ui import WebDriverWait
 
 from src.linkedin import scraper
 from src.linkedin.resume_cache import select_saved
-from src.linkedin.questions import complete_step
+from src.linkedin.questions import Resolver, complete_step
 from src.preparation.history import JobHistory, onsite_eligible
+from src.preparation.attachments import UploadRecord, resume_name
 from src.preparation.materials import check_resume, digest
 from src.utils.job import Job
 from src.utils.ui_ready import action_ready
@@ -79,12 +80,13 @@ def submit(driver: WebDriver, history: JobHistory, job: Job, button: WebElement,
 
 def review(driver: WebDriver, history: JobHistory, package: Package,
            allow_submit: bool, daily_limit: int, *, cache_only: bool = False,
-           answers: dict[str, str] | None = None, before_submit: Callable[[], None] | None = None) -> str:
+           answers: dict[str, str] | None = None, before_submit: Callable[[], None] | None = None,
+           resolver: Resolver | None = None) -> str:
     """只前进已识别的步骤。审阅时必须回显经过验证的附件名。"""
     with TemporaryDirectory(prefix="resume-") as folder:
-        staged = Path(folder) / ("Resume-" + package.checksum[:16] + package.resume.suffix)
+        staged = Path(folder) / resume_name(package.resume)
         try:
-            return _advance(driver, history, package, allow_submit, daily_limit, staged, cache_only, answers or {}, before_submit)
+            return _advance(driver, history, package, allow_submit, daily_limit, staged, cache_only, answers or {}, before_submit, resolver)
         except TimeoutException:
             print("页面未显示可确认的申请步骤，请手动核实。")
             return "NEEDS_REVIEW"
@@ -92,7 +94,8 @@ def review(driver: WebDriver, history: JobHistory, package: Package,
 
 def _advance(driver: WebDriver, history: JobHistory, package: Package,
              allow_submit: bool, daily_limit: int, staged: Path, cache_only: bool,
-             answers: dict[str, str], before_submit: Callable[[], None] | None = None) -> str:
+             answers: dict[str, str], before_submit: Callable[[], None] | None = None,
+             resolver: Resolver | None = None) -> str:
     job = package.job
     driver.get(job.link)
     wait = WebDriverWait(driver, 15)
@@ -119,7 +122,7 @@ def _advance(driver: WebDriver, history: JobHistory, package: Package,
                 return "NEEDS_REVIEW"
             return submit(driver, history, job, button, daily_limit, before_submit)
         resume = scraper.resume_step(dialog)
-        if not complete_step(dialog, answers, resume) or scraper.needs_input(dialog):
+        if not complete_step(dialog, answers, resume, resolver) or scraper.needs_input(dialog):
             print("需要核对该页问题、联系方式或选项")
             return "NEEDS_REVIEW"
         if resume:
@@ -130,16 +133,24 @@ def _advance(driver: WebDriver, history: JobHistory, package: Package,
                 print("已复用内容一致的 LinkedIn 简历")
             else:
                 field = scraper.resume_input(dialog)
-                if cache_only or field is None or staged.name in dialog.text:
+                if cache_only or field is None:
                     print("无法核验站内简历，未上传")
                     return "NEEDS_REVIEW"
                 shutil.copyfile(package.resume, staged)
                 if package.checksum != digest(staged):
                     raise ValueError("简历在打开职位后发生变化")
                 require_job(driver.current_url, job)
+                if staged.name in dialog.text and not scraper.resume_rows(dialog):
+                    return "NEEDS_REVIEW"
+                record = UploadRecord("linkedin", package.resume, history.path.parent / "resume_versions")
+                record.reserve()
                 field.send_keys(str(staged.resolve()))
                 wait.until(lambda d: staged.name in (field.get_attribute("value") or ""))
-                verified_name = staged.name
+                # 同名的旧卡片可能仍然选中，必须核验新选中的文件内容。
+                if scraper.resume_rows(dialog):
+                    verified_name = wait.until(lambda d: select_saved(d, dialog, package.resume, package.checksum))
+                else:
+                    verified_name = staged.name
         # 单页应用可能复用原有按钮。防止等待附件时 Next 已被改成最终提交。
         if not action_ready(driver, button, label):
             return "NEEDS_REVIEW"

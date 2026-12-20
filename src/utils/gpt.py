@@ -276,16 +276,14 @@ class GPTAnswerer:
             raise ValueError(f"Chain not defined for section '{section_name}'")
         return chain.invoke({"resume_section": resume_section, "question": question})
 
-    def answer_question_numeric(self, question: str, default_experience: int = 3) -> int:
+    def answer_question_numeric(self, question: str) -> int:
         func_template = self._preprocess_template_string(strings.numeric_question_template)
         prompt = ChatPromptTemplate.from_template(func_template)
         chain = prompt | self.llm_cheap | StrOutputParser()
         output_str = chain.invoke({"resume_educations": self.resume.education_details,"resume_jobs": self.resume.experience_details,"resume_projects": self.resume.projects , "question": question})
-        try:
-            output = self.extract_number_from_string(output_str)
-        except ValueError:
-            output = default_experience
-        return output
+        if not re.fullmatch(r"[0-9]{1,2}", output_str.strip()):
+            raise ValueError("无法核实工龄，需确认后再填写")
+        return int(output_str.strip())
 
     def extract_number_from_string(self, output_str):
         numbers = re.findall(r"\d+", output_str)

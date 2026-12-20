@@ -5,6 +5,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from src.preparation.attachments import letter_name, resume_name
 from src.preparation.materials import check_resume
 from src.preparation.templates import render_docx
 
@@ -87,15 +88,13 @@ class CoverLetterPDF:
         check_resume(source)
         Path(self.out_dir).mkdir(parents=True, exist_ok=True)
         folder = Path(tempfile.mkdtemp(dir=self.out_dir, prefix="job-")).resolve()
-        # 文件名含本轮标识，避免审阅时错认账号里已有的同名文件。
-        token = folder.name.removeprefix("job-")
-        staged = folder / ("Resume-" + token + source.suffix.lower())
+        staged = folder / resume_name(source)
         if source.suffix.lower() == ".docx":
             render_docx(source, staged, fields)
         else:
             shutil.copyfile(source, staged)
         self.resume_path = str(staged)
-        self.pdf = self.word_replace_to_pdf_win(template, fields, folder, "Cover Letter-" + token)
+        self.pdf = self.word_replace_to_pdf_win(template, fields, folder, Path(letter_name(job_info["company"])).stem)
 
     def get_cover_letter_path(self) -> Path:
         return self.pdf

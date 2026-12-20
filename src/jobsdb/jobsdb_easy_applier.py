@@ -11,9 +11,10 @@ from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import WebDriverWait
 import src.utils.utils as utils
 from src.base.base_easy_applier import BaseEasyApplier
-from src.jobsdb.resume_cache import choose_cached
+from src.jobsdb.resume_cache import select_or_upload, selected_id
+from src.preparation.attachments import CacheConflict
 from src.jobsdb.scraper import (apply_link, attachments_visible, checked_continue, detail_panel,
-                                ensure_selected_resume, listing_cards, read_detail_fields, step,
+                                listing_cards, read_detail_fields, step,
                                 success_page, wait_for_upload_fields)
 from src.jobsdb.snapshot import read_jobs
 from src.preparation.history import DEFAULT_HISTORY, JobHistory, legacy_job, onsite_eligible
@@ -427,25 +428,20 @@ class JobsDBEasyApplier(BaseEasyApplier):
         wait_for_upload_fields(self.driver)
         self._require_application_page()
         op = self.cover_letter_operator
-        cached = choose_cached(self.driver, Path(op.get_resume_path()), Path("document_folder/submitted"))
-        if cached:
-            op.resume_path = str(cached.resolve())
-            print("已复用站内简历", cached.name)
-        elif self.cache_only:
-            raise ValueError("站内未找到唯一可核验的简历，未上传")
-        else:
-            self._upload_file(
-                "input#resume-fileFile[data-testid='file-input']",
-                op.get_resume_path(),
-                "resume",
-            )
+        source = Path(op.get_resume_path())
+
+        def upload() -> None:
+            self._upload_file("input#resume-fileFile[data-testid='file-input']", str(source), "resume")
+
+        key = select_or_upload(self.driver, source, upload, self.cache_only,
+                               self.history.path.parent / "resume_versions")
         self._upload_file(
             "input#coverLetter-fileFile[data-testid='file-input']",
             self.cover_letter_operator.get_cover_letter_path(),
             "cover letter",
         )
-        resume_name = os.path.basename(self.cover_letter_operator.get_resume_path())
-        ensure_selected_resume(self.driver, resume_name)
+        if selected_id(self.driver, source.name) != key:
+            raise CacheConflict("求职信上传后简历版本发生变化，未提交")
         self.press_continuous_button()
 
     def _upload_file(self, file_input_selector: str, doc_path: str, label: str) -> None:

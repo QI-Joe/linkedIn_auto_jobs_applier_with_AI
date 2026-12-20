@@ -77,9 +77,9 @@ def run(driver: WebDriver, job_id: str, title: str, style: str, folder: Path, se
         # 重跑时保留同一份文件名，便于核对上一次是否已经写入草稿。
         if not re.fullmatch(r"job-[a-zA-Z0-9_-]+", prepared.name) or prepared.resolve().parent != Path(op.out_dir).resolve():
             raise ValueError("复用目录必须是本机生成的单次附件目录")
-        token = prepared.name[4:]
-        resume = (prepared / f"Resume-{token}.pdf").resolve()
-        letter = (prepared / f"Cover Letter-{token}.pdf").resolve()
+        from src.preparation.attachments import letter_name
+        resume = (prepared / "Resume.pdf").resolve()
+        letter = (prepared / letter_name(job.company)).resolve()
         if resume.parent != prepared.resolve() or letter.parent != prepared.resolve():
             raise ValueError("附件路径与版本不符")
         if digest(resume) != digest(Path(op.input_docx_folder) / (DOCUMENT_STYLE[style][0] + ".pdf")):
