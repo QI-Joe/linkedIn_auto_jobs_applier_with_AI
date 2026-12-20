@@ -33,6 +33,8 @@ def recommended_questions(job, confirmed, attachments):
 
 
 def run(args):
+    if args.cover_template and not args.resume:
+        raise ValueError("--cover-template 需要 --resume")
     history = JobHistory(args.history)
     if args.mode == "jobsdb":
         job = read_detail(args.detail)
@@ -45,6 +47,11 @@ def run(args):
 
     cv = read_mapping(args.cv)
     profile = read_mapping(args.profile)
+    applied = profile.setdefault("applied", {})
+    if not isinstance(applied, dict):
+        raise ValueError("applied 须为 平台/职位 ID 到日期的映射")
+    for key in history.attempts(args.day):
+        applied[key] = args.day.isoformat()
     facts = cv_facts(cv)
     cv_hash = digest(args.cv)
     day_dir = args.output.resolve() / args.day.isoformat()
@@ -84,7 +91,7 @@ def run(args):
             review = partial(recommended_questions, job, confirmed)
         try:
             version = prepare_version(args.output.resolve(), args.day, job, match, fact, args.resume.resolve(),
-                                      cv_hash, args.office, review)
+                                      cv_hash, args.office, review, args.cover_template)
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             # 同一批次已生成的版本仍需可追溯；转换环境故障时停止继续生成。
             summary["errors"].append({"job_id": job.get_platform_data("job_id"), "stage": "preparation",
@@ -124,6 +131,7 @@ def main():
     common.add_argument("--day", type=date.fromisoformat, default=date.today(), help="材料日期 YYYY-MM-DD")
     common.add_argument("--output", type=Path, default=Path("data_folder/output"))
     common.add_argument("--office", default="soffice", help="LibreOffice 可执行文件")
+    common.add_argument("--cover-template", type=Path, help="按公司与职位替换 DOCX 求职信，与 --resume 一起用")
     jd = modes.add_parser("jobsdb", parents=[common], help="演练一个 JobsDB Quick Apply")
     jd.add_argument("--resume", required=True, type=Path)
     jd.add_argument("--detail", required=True, type=Path)
@@ -146,8 +154,16 @@ def main():
     archive.add_argument("--history", type=Path, default=DEFAULT_HISTORY)
     archive.add_argument("--platform", choices=["jobsdb", "linkedin"])
     archive.add_argument("--job-id", help="与平台一起使用，显示该职位完整记录")
+    resolve = modes.add_parser("resolve", help="人工核实未确认的提交，只更改本机记录")
+    resolve.add_argument("platform", choices=["jobsdb", "linkedin"])
+    resolve.add_argument("job_id")
+    resolve.add_argument("outcome", choices=["sent", "not-sent"])
+    resolve.add_argument("--history", type=Path, default=DEFAULT_HISTORY)
     args = parser.parse_args()
     try:
+        if args.mode == "resolve":
+            JobHistory(args.history).resolve(args.platform, args.job_id, sent=args.outcome == "sent")
+            return 0
         if args.mode == "history":
             if args.job_id and not args.platform:
                 parser.error("--job-id 需要同时指定 --platform")

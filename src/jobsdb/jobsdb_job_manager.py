@@ -25,7 +25,12 @@ class JobsDBJobManager:
         self.base_url: str = "https://hk.jobsdb.com"
         self.search_path: str = "/hk/search-jobs"
         self.last_search_url: str = ""
-    
+
+        # JobsDB does not use the AI resume generator; the LinkedIn-style
+        # resume_generator_manager stays None. Initialize it so
+        # _create_easy_applier_component() never raises AttributeError.
+        self.resume_generator_manager = None
+
     def set_parameters(self, parameters):
         # Minimal parameter setup for JobsDB
         self.parameters = parameters
@@ -39,14 +44,21 @@ class JobsDBJobManager:
     
     def _create_easy_applier_component(self):
         """Create JobsDB-specific easy applier component"""
-        return JobsDBEasyApplier(
+        bot = JobsDBEasyApplier(
             self.driver, 
             self.resume_path, 
             self.set_old_answers, 
             self.gpt_answerer, 
-            self.resume_generator_manager
+            self.resume_generator_manager, history_path=self.parameters.get("history")
         )
      
+        bot.max_jobs = self.parameters.get("max_jobs", 35)
+        bot.daily_limit = self.parameters.get("daily_limit", 50)
+        bot.style = self.parameters.get("style")
+        bot.cache_only = self.parameters.get("cache_only") is True
+        bot.allow_submit = self.parameters.get("allow_submit") is True
+        return bot
+
     def apply_jobs(self):
         """Apply to jobs using new card iteration method"""        
         # Use new iteration method directly - this processes all jobs on the page at once

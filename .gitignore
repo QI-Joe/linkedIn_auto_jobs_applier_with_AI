@@ -28,5 +28,6 @@ job_apply_logs/
 windows_key
 *.pub
 
-markdown/
-checks/*
+webResource/
+*.sqlite3*
+.coverage*
