@@ -18,7 +18,7 @@ CASES = [
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--ids", nargs="+")
-    parser.add_argument("--provider", choices=["xai", "deepseek"], default="xai")
+    parser.add_argument("--provider", choices=list(DEFAULT_MODELS), default="xai")
     parser.add_argument("--model", help="默认使用供应商对应的模型")
     args = parser.parse_args()
     path = Path("env/secrets.yaml")

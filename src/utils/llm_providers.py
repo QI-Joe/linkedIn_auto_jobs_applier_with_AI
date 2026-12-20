@@ -8,7 +8,7 @@ default model, and environment variable differ. xAI uses its own ChatXAI client.
 Usage::
 
     llm = create_llm("deepseek", api_key="sk-...")              # deepseek-flash
-    llm = create_llm("openrouter", api_key="sk-or-...")        # deepseek/deepseek-chat-v3-0324
+    llm = create_llm("openrouter", api_key="sk-or-...")        # deepseek/deepseek-v4-flash-0731
     llm = create_llm("deepseek", model="deepseek-v4-pro")
 
 Environment variables (a custom api_key always wins)::
@@ -26,7 +26,15 @@ from langchain_core.language_models import BaseChatModel
 DEFAULT_MODELS = {
     "xai": "grok-3-mini",
     "deepseek": "deepseek-flash",
-    "openrouter": "deepseek/deepseek-chat-v3-0324",
+    "openrouter": "deepseek/deepseek-v4-flash-0731",
+}
+
+# 本项目只需要短答案，限制 OpenRouter 遇到拥堵时切到昂贵的上游。
+# 单位为美元 / 百万 token，request 是单次请求的额外固定费用上限。
+ROUTER_CAPS = {
+    "qwen/qwen4-35b-a3b": (0.03, 0.18),
+    "deepseek/deepseek-v4-flash-0731": (0.06, 0.18),
+    "qwen/qwen3.7-flash": (0.03, 0.13),
 }
 
 BASE_URLS = {
@@ -84,6 +92,19 @@ def create_llm(
         # 评分和选项只有很短的输出。显式关闭默认的思考模式，减少额外用量。
         body = dict(kwargs.get("extra_body") or {})
         body.setdefault("thinking", {"type": "disabled"})
+        kwargs["extra_body"] = body
+    if provider == "openrouter":
+        body = dict(kwargs.get("extra_body") or {})
+        routing = dict(body.get("provider") or {})
+        routing["sort"] = "price"
+        if resolved in ROUTER_CAPS:
+            prompt, completion = ROUTER_CAPS[resolved]
+            routing["max_price"] = {"prompt": prompt, "completion": completion, "request": 0}
+            body["reasoning"] = {"effort": "none"}
+            kwargs.setdefault("max_tokens", 64)
+            kwargs.setdefault("max_retries", 0)
+            kwargs.setdefault("timeout", 30)
+        body["provider"] = routing
         kwargs["extra_body"] = body
     return ChatOpenAI(
         model=resolved,

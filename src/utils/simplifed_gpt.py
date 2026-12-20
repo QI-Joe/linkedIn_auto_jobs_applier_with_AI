@@ -1,3 +1,5 @@
+from typing import Any
+
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 from src.utils.llm_providers import create_llm
@@ -9,8 +11,9 @@ COMPANY_BLACKLIST = ["TCL"]
 
 class SimplifedGPT:
     def __init__(self, open_ai_key: str, model_name: str | None = None,
-                 temperature: float = 0.4, provider: str = "xai") -> None:
-        self.llm = create_llm(provider, api_key=open_ai_key, model=model_name, temperature=temperature)
+                 temperature: float = 0.4, provider: str = "xai", **client_options: Any) -> None:
+        self.llm = create_llm(provider, api_key=open_ai_key, model=model_name, temperature=temperature,
+                              **client_options)
 
     def set_job_application_profile(self, job_application_profile):
         self.job_application_profile = job_application_profile
@@ -87,7 +90,7 @@ class SimplifedGPT:
         job_info["selected_document_index"] = choice.splitlines()[-1].strip()
         return job_info
 
-    def _decide_apply_strategy(self, job_info: dict) -> dict:
+    def _decide_apply_strategy(self, job_info: dict, *, screen: str = SCREEN) -> dict:
         """岗位硬条件优先。仅评分合格且信息足够的职位可继续。"""
         # 若同一对象再次评分发生网络错误，不能沿用上一次的通过状态。
         job_info.update(apply_decision=False, apply_decision_score="0", decision_reason="")
@@ -102,7 +105,7 @@ class SimplifedGPT:
             job_info.update(apply_decision_score="0", apply_decision=False, decision_reason=reason)
             return job_info
         prompt = ChatPromptTemplate.from_messages([
-            ("system", SCREEN),
+            ("system", screen),
             ("human", "Job title: {title}\nJob description:\n{description}"),
         ])
         response = (prompt | self.llm | StrOutputParser()).invoke(

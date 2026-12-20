@@ -16,7 +16,7 @@ $py = '.\.venv\Scripts\python.exe'
 
 ## 选择模型
 
-JobsDB 默认 `--provider xai`。切换用 `--provider deepseek`，模型默认 `deepseek-flash`。需要其他型号可显式指定 `--model`。LinkedIn 当前只读已核对的材料包和答案，不会调用模型。
+JobsDB 默认 `--provider xai`。使用 `--provider openrouter` 可选择[限价版 DeepSeek 0731 或千问](2026-12-20-openrouter.md)。切换用 `--provider deepseek`，模型默认 `deepseek-flash`。需要其他型号可显式指定 `--model`。LinkedIn 当前只读已核对的材料包和答案，不会调用模型。
 
 在本机 Git 忽略的 `env/secrets.yaml` 顶层添加 `deepseek_api_key`，保留原有设置。也可以只在当前 PowerShell 会话设置环境变量，优先级更高。下面的输入不会明文写进命令历史。探测会产生一次小额模型调用，不会打开招聘网站。
 

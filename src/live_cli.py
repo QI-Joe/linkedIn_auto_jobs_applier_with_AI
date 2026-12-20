@@ -146,7 +146,7 @@ class ConfigValidator:
 
     @staticmethod
     def model_key(provider: str, secrets: dict) -> str:
-        if provider not in {"xai", "deepseek"}:
+        if provider not in DEFAULT_MODELS:
             raise ConfigError("不支持的模型供应商")
         key = os.getenv(provider.upper() + "_API_KEY") or secrets.get(provider + "_api_key")
         if provider == "xai" and not key:
@@ -154,9 +154,12 @@ class ConfigValidator:
             key = secrets.get("openai_api_key")
         if not isinstance(key, str) or not key.strip():
             raise ConfigError(f"请配置 {provider.upper()}_API_KEY 或 {provider}_api_key")
-        if provider == "deepseek" and key.strip().startswith("xai-"):
-            raise ConfigError("DeepSeek 配置中检测到 xAI 密钥，请核对后再运行")
-        return key.strip()
+        key = key.strip()
+        if (provider == "openrouter") != key.startswith("sk-or-"):
+            raise ConfigError("OpenRouter 密钥必须单独配置，请核对供应商")
+        if provider != "xai" and key.startswith("xai-"):
+            raise ConfigError("检测到 xAI 密钥，请核对供应商")
+        return key
 
 
 class FileManager:
@@ -227,7 +230,10 @@ def run_jobsdb(email: str, password: str, parameters: dict, api_key: str) -> Non
 
     resume = Resume(parameters["uploads"]["plainTextResume"].read_text(encoding="utf-8"))
     profile = SimplifiedJobApplicationProfile(Path("env/backup.yaml").read_text(encoding="utf-8"))
-    answerer = SimplifedGPT(api_key, provider=parameters["provider"], model_name=parameters["model"])
+    # 选项与门槛判断使用对照测试的低随机性设置，保留原 xAI 参数。
+    provider = parameters["provider"]
+    answerer = SimplifedGPT(api_key, provider=provider, model_name=parameters["model"],
+                            temperature=0.4 if provider == "xai" else 0)
     with init_browser() as browser:
         bot = JobsDBBotFacade(JobsDBAuthenticator(browser), JobsDBJobManager(browser))
         bot.set_secrets(email, password)
@@ -284,8 +290,8 @@ def check_model(provider: str, model: str) -> None:
               help="LinkedIn 需要 recommend 生成的版本目录")
 @click.option("--history", type=click.Path(dir_okay=False, path_type=Path), default=DEFAULT_HISTORY)
 @click.option("--resume", type=click.Path(exists=True, dir_okay=False, path_type=Path))
-@click.option("--provider", type=click.Choice(["xai", "deepseek"]), help="仅 JobsDB 评分、选组合和答题，默认 xai")
-@click.option("--model", help="覆盖模型名。deepseek 默认 deepseek-flash，xai 默认 grok-3-mini")
+@click.option("--provider", type=click.Choice(list(DEFAULT_MODELS)), help="仅 JobsDB 评分、选组合和答题，默认 xai")
+@click.option("--model", help="覆盖模型名。openrouter 默认 deepseek/deepseek-v4-flash-0731，deepseek 默认 deepseek-flash，xai 默认 grok-3-mini")
 @click.option("--style", type=click.Choice(list("ABCDEF")), help="固定文档组合")
 @click.option("--max-jobs", type=click.IntRange(min=1), default=35, show_default=True, help="JobsDB 扫描卡片上限，非投递量")
 @click.option("--platform-limit", type=click.IntRange(min=1), help="当前平台的每日提交尝试上限，同时受 --daily-limit 限制")

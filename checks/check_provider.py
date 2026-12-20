@@ -1,5 +1,8 @@
 """配置路由测试。构造本地对象，不调用远程模型。"""
 import importlib.util
+import json
+
+import httpx
 import os
 from pathlib import Path
 import tempfile
@@ -26,7 +29,7 @@ class ProviderTests(unittest.TestCase):
                          "需要完整的模型依赖")
     def test_model_binding(self) -> None:
         from src.utils.simplifed_gpt import SimplifedGPT
-        for provider in ("deepseek", "xai"):
+        for provider in ("deepseek", "xai", "openrouter"):
             answerer = SimplifedGPT("test-local-only", model_name="local-demo", provider=provider)
             self.assertEqual(answerer.llm.model_name, "local-demo")
             with patch.object(answerer, "_create_chain") as chain:
@@ -58,3 +61,44 @@ class ProviderTests(unittest.TestCase):
         job["description"] = "This position requires at least 5 years of professional experience."
         self.assertFalse(answerer._decide_apply_strategy(job)["apply_decision"])
         self.assertEqual(job["decision_reason"], "experience requirement")
+
+    def test_router_key_isolation(self) -> None:
+        with patch.dict(os.environ, {}, clear=True):
+            key = "sk-or-fake"
+            cfg = {"openrouter_api_key": key, "deepseek_api_key": "sk-fake"}
+            self.assertEqual(ConfigValidator.model_key("openrouter", cfg), key)
+            os.environ["OPENROUTER_API_KEY"] = "sk-or-env"
+            self.assertEqual(ConfigValidator.model_key("openrouter", cfg), "sk-or-env")
+            os.environ.pop("OPENROUTER_API_KEY")
+            for provider in ("deepseek", "xai"):
+                with self.assertRaises(ConfigError):
+                    ConfigValidator.model_key(provider, {provider + "_api_key": key})
+            for invalid in ({}, {"deepseek_api_key": "sk-fake"}, {"openrouter_api_key": "sk-fake"}):
+                with self.assertRaises(ConfigError):
+                    ConfigValidator.model_key("openrouter", invalid)
+
+    def test_openrouter_cost_controls(self) -> None:
+        from src.utils.llm_providers import create_llm
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            self.assertEqual(str(request.url), "https://openrouter.ai/api/v1/chat/completions")
+            data = json.loads(request.content)
+            self.assertEqual(data["model"], "deepseek/deepseek-v4-flash-0731")
+            self.assertEqual(data["reasoning"], {"effort": "none"})
+            self.assertNotIn("thinking", data)
+            self.assertEqual(data["provider"]["sort"], "price")
+            self.assertEqual(data["provider"]["max_price"], {"prompt": 0.06, "completion": 0.18, "request": 0})
+            self.assertEqual(data.get("max_completion_tokens", data.get("max_tokens")), 64)
+            return httpx.Response(200, json={
+                "id": "mock", "object": "chat.completion", "created": 1, "model": data["model"],
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": "8"},
+                             "finish_reason": "stop"}]})
+
+        with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+            llm = create_llm("openrouter", api_key="sk-or-fake", http_client=client)
+            self.assertEqual(llm.max_retries, 0)
+            self.assertEqual(llm.invoke("Test").content, "8")
+        for model in ("qwen/qwen4-35b-a3b", "qwen/qwen3.7-flash"):
+            llm = create_llm("openrouter", api_key="sk-or-test", model=model)
+            self.assertEqual(llm.model_name, model)
+            self.assertEqual(llm.extra_body["provider"]["max_price"]["prompt"], 0.03)

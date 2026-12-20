@@ -16,7 +16,7 @@ from src.utils.coverLetter import CoverLetterPDF
 @click.option("--linkedin", type=click.IntRange(min=0), default=20, show_default=True)
 @click.option("--daily-limit", type=click.IntRange(min=1), default=50, show_default=True)
 @click.option("--day", help="预览日期 YYYY-MM-DD，默认系统当天")
-@click.option("--provider", type=click.Choice(["xai", "deepseek"]), default="xai", show_default=True)
+@click.option("--provider", type=click.Choice(list(DEFAULT_MODELS)), default="xai", show_default=True)
 @click.option("--model", help="覆盖默认模型")
 @click.option("--style", type=click.Choice(list("ABCDEF")), default="B", show_default=True)
 @click.option("--history", type=click.Path(dir_okay=False, path_type=Path), default=DEFAULT_HISTORY)
