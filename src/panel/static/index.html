@@ -32,6 +32,7 @@ software engineering</textarea>
             <label>目标数量<input id="target" type="number" min="1" max="50" value="30" required></label>
           </div>
           <label>筛选模型<select id="model"></select></label>
+          <p class="hint" id="policy"></p>
           <label>浏览器模式<select id="mode">
             <option value="headed">有头 · 显示专用 Chrome，可能切换焦点</option>
             <option value="headless">无头 · 不显示浏览器窗口</option>
@@ -57,12 +58,14 @@ software engineering</textarea>
           <div>匹配 <b id="matched">0</b></div><div>跳过 <b id="skipped">0</b></div>
           <div>待核对 <b id="review">0</b></div>
         </div>
+        <p id="scores" hidden></p>
         <p id="result" role="status" hidden></p>
         <div class="controls"><button id="resume" hidden>恢复任务</button><button id="stop" hidden>停止任务</button></div>
       </section>
       <section class="card activity">
         <div class="heading"><h2>运行记录</h2><span>最新在前</span></div>
         <ol id="events" aria-live="polite"></ol>
+        <p class="hint" id="audit" hidden></p>
       </section>
     </div>
   </div>

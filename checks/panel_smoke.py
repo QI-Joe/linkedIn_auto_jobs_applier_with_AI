@@ -12,6 +12,7 @@ from checks.browser_smoke import LINKEDIN_SAVED
 from src.live_cli import _resolve_chrome_service
 from src.panel import pipeline
 from src.panel.config import Plan
+from src.panel.screening import Decision
 from src.panel.runner import Task
 from src.preparation.history import JobHistory
 from src.preparation.materials import digest
@@ -104,7 +105,7 @@ def verify(driver: WebDriver, temp: Path, platform: str) -> None:
          patch.object(type(driver), "current_url", new_callable=PropertyMock, side_effect=current), \
          patch.object(pipeline, "DEFAULT_HISTORY", history.path), \
          patch.object(pipeline.browser, "open_browser", return_value=nullcontext(driver)), \
-         patch("src.panel.models.Screen.accepts", return_value=True), \
+         patch("src.panel.models.Screen.evaluate", return_value=Decision(9, "技能匹配", "engineering")), \
          patch("src.panel.models.Screen.__init__", return_value=None), \
          patch("src.utils.coverLetter.CoverLetterPDF.__init__", pdf_dir), \
          patch("src.jobsdb.resume_cache.match_cached", return_value=saved), \

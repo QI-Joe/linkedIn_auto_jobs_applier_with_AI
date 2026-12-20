@@ -7,6 +7,7 @@ from threading import Thread
 
 from src.panel.config import HOURS, MODELS
 from src.panel.runner import Engine, Task
+from src.panel.screening import THRESHOLDS
 
 STATIC = Path(__file__).parent / "static"
 FILES = {"/": ("index.html", "text/html"), "/panel.css": ("panel.css", "text/css"),
@@ -51,7 +52,7 @@ class Handler(BaseHTTPRequestHandler):
             name, mime = FILES[self.path]
             self.reply((STATIC / name).read_bytes(), mime)
         elif self.path == "/api/config":
-            self.output(dict(hours=HOURS, models={k: m[2] for k, m in MODELS.items()}))
+            self.output(dict(hours=HOURS, thresholds=THRESHOLDS, models={k: m[2] for k, m in MODELS.items()}))
         elif self.path == "/api/status":
             self.output(self.server.engine.status())
         else:
@@ -83,6 +84,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def execute(task: Task) -> None:
     from src.panel.pipeline import cycle
+    task.audit_path = Path("data_folder/screening") / f"{task.id}.jsonl"
     cycle(task)
 
 

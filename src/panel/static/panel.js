@@ -56,6 +56,10 @@ function render(s) {
     $("title").textContent=names[plan.platform]+(plan.submit?" · 真实投递":" · 仅筛选");
     $("current").textContent = s.keyword || "准备中";
     $("summary").textContent = duration(plan.hours)+" · "+(plan.headless?"无头":"有头")+" · "+config.models[plan.model];
+    $("scores").hidden = s.scored === undefined;
+    $("scores").textContent = '模型评分 '+s.scored+' 个 · 通过 '+s.passed+' 个 · 未送模型 '+s.unscored+' 个';
+    $("audit").hidden = !s.audit_file || !(s.scored+s.unscored);
+    $("audit").textContent = "本轮筛选记录 · "+s.audit_file;
     const count = plan.submit?s.sent:s.matched;
     $("number").textContent = count;
     $("unit").textContent = plan.submit?"已提交":"已匹配";
@@ -92,6 +96,8 @@ async function sync(action="status", data) {
     if(!config){
       config=await api("config");
       $("model").replaceChildren(...Object.entries(config.models).map(([v,n])=>new Option(n,v)));
+      const limits=config.thresholds;
+      if(limits) $("policy").textContent="工程 / AI ≥ "+limits.engineering+" 分，其他 ≥ "+limits.other+" 分。忽略年龄和工龄，排除金融业务及其他硬条件不符的岗位。";
       loadPlan(site,drafts[site]);
     }
     const s=await api(action,data);

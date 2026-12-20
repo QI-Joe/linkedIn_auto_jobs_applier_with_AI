@@ -3,10 +3,14 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import asdict
 from datetime import datetime
+import json
+from pathlib import Path
 from threading import Event, RLock, Thread
 from uuid import uuid4
 
-from src.panel.config import Plan
+from src.panel.screening import Decision
+from src.panel.config import MODELS, Plan
+from src.utils.job import Job
 
 
 class Pause(Exception):
@@ -32,6 +36,8 @@ class Task:
         self.keyword = ""
         self.events = deque(maxlen=80)
         self.finish_reason = ""
+        self.audit_path: Path | None = None
+        self.scores: dict[str, Decision] = {}
         self.counts = dict(scanned=0, matched=0, sent=0, skipped=0, review=0)
         # 整页发现的岗位可能多于实际处理的岗位，提前达标时不能把剩余项算作跳过。
         self.found: set[str] = set()
@@ -40,13 +46,37 @@ class Task:
 
     def snapshot(self) -> dict:
         with self.lock:
+            scores = [value for value in self.scores.values() if value.score is not None]
             return dict(id=self.id, plan=asdict(self.plan), state=self.state, keyword=self.keyword,
                         events=list(self.events), found=len(self.found), finish_reason=self.finish_reason,
+                        scored=len(scores), passed=sum(item.passed for item in scores),
+                        unscored=len(self.scores) - len(scores),
+                        audit_file=str(self.audit_path) if self.audit_path else "",
                         **self.counts)
 
     def note(self, message: str, kind: str = "info") -> None:
         with self.lock:
             self.events.appendleft(dict(time=datetime.now().strftime("%H:%M:%S"), text=message, kind=kind))
+
+    def explain(self, job: Job, decision: Decision) -> None:
+        """日志保留每次筛选，工作台按岗位去重，恢复任务不会重复计数。"""
+        key = job.get_platform_data("job_id")
+        if self.audit_path:
+            entry = dict(time=datetime.now().astimezone().isoformat(), task_id=self.id,
+                         platform=self.plan.platform, keyword=self.keyword, job_id=key,
+                         title=job.title, company=job.company, category=decision.category, reason=decision.reason,
+                         model=MODELS[self.plan.model][1] if decision.score is not None else None,
+                         score=decision.score, threshold=decision.threshold, passed=decision.passed)
+            try:
+                self.audit_path.parent.mkdir(parents=True, exist_ok=True)
+                with self.audit_path.open("a", encoding="utf-8") as log:
+                    log.write(json.dumps(entry, ensure_ascii=False) + "\n")
+            except OSError:
+                raise Pause("无法写入筛选记录，请检查 data_folder/screening 的权限和磁盘空间") from None
+        with self.lock:
+            self.scores[key] = decision
+            self.note(f"{decision.label} · {key} {job.title} / {job.company} · {decision.reason}",
+                      "ok" if decision.passed else "info")
 
     def observe(self, ids: set[str]) -> None:
         with self.lock:

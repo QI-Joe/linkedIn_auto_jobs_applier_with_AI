@@ -16,7 +16,7 @@
 2. `static/` 中的界面读取 `/api/config`，按平台保留本页的草稿。`config.Plan` 校验关键词、目标、时间和模型。模型密钥只由后端读取。启动、恢复、停止和关闭分别调用 `/api/start`、`/api/resume`、`/api/stop`、`/api/shutdown`，旧页面的任务 ID 不能停止新任务。
 3. `runner.Engine` 串行使用同一份专用浏览器配置。每次启动只执行一次 `pipeline.cycle`，所有关键词共用一个目标。达到目标、查完所有关键词、或用完每日共享额度都会正常结束。结束后面板可再次启动任务，不再轮询新岗位。完成、暂停和停止均释放浏览器。停止是协作式的，已发出的请求须等到返回或超时，已发出的申请无法撤销。
 4. `search.address` 只生成平台搜索地址，`browser` 负责专用 Chrome、检测访问限制、核对列表和详情。底层 DOM 解析分别使用 `src/jobsdb` 和 `src/linkedin`。平台改版主要改解析器。只有站内 Quick Apply 或 Easy Apply 才能进入评分。发布时间无法确认时跳过，LinkedIn 一小时使用保守边界，显示 59 分钟前的卡片也可能跳过。
-5. `models.Screen` 调用已有的 `SimplifedGPT`，沿用硬性条件和 8 分阈值，模型只评估岗位。模型初始化、余额、调用或返回格式异常时暂停，不切换供应商。可替换为实现 `accepts(job)` 的其他筛选器。
+5. `models.Screen.evaluate(job)` 先检查本地规则，再通过 `SimplifedGPT` 评分。筛选器返回 `screening.Decision`，包含分类、可空分数与中文理由。可替换筛选器时保留这个接口。模型初始化、余额、调用或返回格式异常时暂停，不切换供应商。
 6. 只筛选模式在匹配后返回，不打开申请表。真实模式调用 `apply.send`。JobsDB 从 B 版模板复用固定正文，以本地简历资料中的姓名和邮件生成简洁页眉，使用空白标签生成一页 PDF，校验文本。复用已核验的站内简历，只上传求职信。若题目缺少确认答案会保留草稿并计入待核对。LinkedIn 在当前职位上用 B 版 PDF 的摘要核对缓存文件，不自动上传。两个平台的申请流程均在最终提交占位前再检查停止状态和时间。
 7. `JobHistory` 将已投、未确定回执和每日共享限额保存在 `data_folder/job_history.sqlite3`。点击前占位，明确看到成功回执才计入任务成功数。未知结果锁定该职位并暂停，须先在账号中核对。面板进度、最近 80 条事件和任务内去重集合只驻留内存，关闭服务或断电后不自动接着发。
 
@@ -43,3 +43,13 @@ JobsDB 默认有头，LinkedIn 默认无头。面板通过 headless 布尔字段
 JobsDB 还有地区、分类、子分类、排序、工作类型、办公方式和薪资范围等条件。旧代码用过 `worktype` 与 `workarrangement`。第三方[筛选字段表](https://apify.com/lexis-solutions/jobsdb/input-schema)还列出全职、兼职、合同或临时、休闲或假期，以及 `minsalaryrange`、`maxsalaryrange`、`salarytype`（按月、年、小时）等输入。这些是第三方工具的参数，不能全部视为官网 URL 协议。本轮访问受限，无法给出官网当前完整枚举。新面板没有套用旧流程预设的工作类型、办公方式限制。
 
 LinkedIn [官方筛选菜单](https://www.linkedin.com/help/linkedin/answer/a507441/filter-and-sort-job-search-results?lang=en)和[布尔语法](https://www.linkedin.com/help/linkedin/answer/a524335/using-boolean-search-on-linkedin)与[社区记录的秒数参数](https://www.linkedin.com/posts/wilcosky_become-a-web-surfing-wiz-seek-and-learn-activity-7417600687045275648-9QJa)需区分。自定义时间可能被忽略，实际发布时刻仍受站点显示精度限制。
+
+## 工作台的筛选与复盘
+
+JobsDB 和 LinkedIn 共用 `pipeline.process`。例如一个要求五年经验的 Senior Python Engineer，若站内入口、历史与时效检查通过，`Screen.evaluate` 会检查明确的金融、管理、销售、语言等限制。工作台调用 `block_reason(ignore_seniority=True)`，不依据工龄或 Senior、Principal、Staff Engineer 等技术职级直接拒绝。`scoring_text` 仅对送评副本去除常见中英文年龄、年限和毕业年份表达。模型读取不含候选人工龄的技能摘要及职位，提示词明确忽略剩余的年龄、年限和职级信息。原始职位、简历与已确认答案保持原样。
+
+模型一次返回分类、整数分数和中文理由。`Decision` 将工程、算法和 AI 实作岗位的 6–10 分判为通过，其他岗位仍需 8 分。金融业务与其他明确不符的硬条件即使返回 10 分也不会通过。银行等机构的纯技术岗位按实际职责判断。门槛由 `src/panel/screening.py` 统一定义，工作台通过 `/api/config` 读取。旧命令行仍使用原单数字协议和年限检查。
+
+`Task.explain` 在申请前把判定写入 `data_folder/screening/<任务ID>.jsonl`，并通过 `/api/status` 返回最近事件。每行包含时间、平台、关键词、职位、分类、所用模型、实际分数、门槛、通过标记与理由。前置检查和本地规则跳过时，分数和模型均为空。日志不写完整职位正文、简历、密钥或表单回答。按职位 ID 统计最近一次评分，恢复重试会保留多条记录。写入失败或返回格式异常时暂停。
+
+筛选通过只表示进入下一个环节。预览模式到此结束，真实模式才进入 `apply.send`。工龄问题仍需已确认的真实答案。缺少答案会变成待核对，成功数只计算有回执的岗位。

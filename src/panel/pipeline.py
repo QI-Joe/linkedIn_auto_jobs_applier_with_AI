@@ -9,6 +9,7 @@ from src.panel import browser
 from src.panel.config import DAILY_LIMIT
 from src.panel.models import Screen
 from src.panel.runner import Pause, QuotaReached, Task
+from src.panel.screening import Decision
 from src.panel.search import expiry
 from src.preparation.history import DEFAULT_HISTORY, JobHistory, onsite_eligible
 from src.utils.job import Job
@@ -27,52 +28,53 @@ def process(task: Task, driver: WebDriver, db: JobHistory, screen: Screen,
     task.check()
     if key in task.seen:
         return
-    if not key.isascii() or not key.isdecimal():
+
+    def skip(reason: str, source: Job = card) -> None:
+        task.explain(source, Decision(None, reason, "前置检查"))
         task.record(key, "skipped")
-        return
+
+    if not key.isascii() or not key.isdecimal():
+        return skip("职位 ID 无效")
     stored = db.get(plan.platform, key)
     if stored and stored.apply_method in ("Applied", "UnknownSubmission"):
-        task.record(key, "skipped")
-        return
+        return skip("历史已投递" if stored.apply_method == "Applied" else "上次提交结果待核实，避免重复投递")
     label = card.date_posted or card.get_platform_data("card_text", "")
     deadline = expiry(label, plan.hours, observed)
     # LinkedIn 可以忽略自定义秒数，不能仅凭 URL 判断时效。
     if plan.platform == "jobsdb" and "applied" in label.casefold():
-        task.record(key, "skipped")
-        return
+        return skip("列表标记已投递")
     if not deadline:
-        task.record(key, "skipped")
-        task.note(f"{key} 发布时间不明确，已跳过")
-        return
+        return skip("发布时间不明确")
     if deadline <= datetime.now(timezone.utc):
-        task.record(key, "skipped")
-        return
-    if card.apply_method in {"Applied", "External"} or (plan.platform == "linkedin" and card.apply_method != "Easy Apply"):
-        task.record(key, "skipped")
-        return
+        return skip("超出发布时间范围")
+    methods = {"Applied": "页面标记已投递", "External": "需要站外申请"}
+    if card.apply_method in methods:
+        return skip(methods[card.apply_method])
+    if plan.platform == "linkedin" and card.apply_method != "Easy Apply":
+        return skip("列表未确认 Easy Apply")
     check_budget(task, db)
     job = browser.detail(driver, task, page, card)
     if not job:
-        task.record(key, "skipped")
-        task.note(f"{key} 详情未核实")
-        return
+        return skip("未能核实职位详情")
     db.save([job], "browser-detail")
     if not onsite_eligible(job):
-        task.record(key, "skipped")
-        return
+        expected = "Quick Apply" if plan.platform == "jobsdb" else "Easy Apply"
+        reason = "站内申请链接未通过校验" if job.apply_method == expected else f"详情未确认 {expected}"
+        return skip(methods.get(job.apply_method, reason), job)
     task.check()
-    task.note(f"筛选 · {job.title} / {job.company}")
     try:
-        matched = screen.accepts(job)
+        decision = screen.evaluate(job)
+    except ValueError:
+        raise Pause(f"{key} 评分结果无效，需要岗位分类、1–10 分的整数和理由，已暂停") from None
     except Exception as exc:
-        raise Pause(f"模型评分失败（{type(exc).__name__}），请检查密钥、余额和网络") from None
+        raise Pause(f"{key} 模型评分失败（{type(exc).__name__}），请检查密钥、余额和网络") from None
+    task.explain(job, decision)
     task.check()
-    if not matched:
+    if not decision.passed:
         task.record(key, "skipped")
         return
     if not plan.submit:
         task.record(key, "matched")
-        task.note(f"匹配 · {key} {job.title} / {job.company}", "ok")
         return
 
     def guard() -> None:
@@ -92,6 +94,7 @@ def process(task: Task, driver: WebDriver, db: JobHistory, screen: Screen,
         task.record(key, "sent")
         task.note(f"已提交 · {key} {job.title} / {job.company}", "ok")
     elif result == "SKIPPED":
+        task.note(f"申请阶段跳过 · {key} {job.title} · 未获得成功回执", "warn")
         task.record(key, "skipped")
         check_budget(task, db)
     else:

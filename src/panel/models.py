@@ -2,6 +2,7 @@
 from pathlib import Path
 
 from src.panel.config import MODELS
+from src.panel.screening import Decision, PANEL_SCREEN, local_reason, parse_decision, scoring_text
 from src.utils.job import Job
 
 
@@ -14,8 +15,13 @@ class Screen:
         path = Path("env/secrets.yaml")
         settings = ConfigValidator.validate_yaml_file(path) if path.exists() else {}
         key = ConfigValidator.model_key(provider, settings)
-        self.client = SimplifedGPT(key, name, provider=provider, temperature=0, timeout=30, max_retries=0)
+        self.client = SimplifedGPT(key, name, provider=provider, temperature=0, timeout=30,
+                                   max_tokens=192, max_retries=0)
 
-    def accepts(self, job: Job) -> bool:
-        info = {"title": job.title, "company": job.company, "description": job.description}
-        return self.client._decide_apply_strategy(info)["apply_decision"]
+    def evaluate(self, job: Job) -> Decision:
+        reason = local_reason(job)
+        if reason:
+            return Decision(None, reason, "本地规则")
+        message = f"Job title: {scoring_text(job.title)}\nJob description:\n{scoring_text(job.description)}"
+        reply = self.client.llm.invoke([("system", PANEL_SCREEN), ("human", message)])
+        return parse_decision(reply.content)

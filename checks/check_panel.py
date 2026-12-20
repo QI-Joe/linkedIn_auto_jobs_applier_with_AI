@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 from src.panel import pipeline
 from src.panel.browser import Listing, inspect_page, last_page
 from src.panel.config import Plan
+from src.panel.screening import Decision
 from src.panel.runner import Engine, Pause, Stopped, Task
 from src.panel.search import address, expiry
 from src.panel.server import Server
@@ -27,6 +28,12 @@ def job(key: str) -> Job:
     return Job("AI Engineer", "Demo", "Hong Kong", "https://hk.jobsdb.com/job/" + key,
                "Quick Apply", "jobsdb", description="Python for LLM services and AI infrastructure.",
                date_posted="2d ago", platform_specific_data={"job_id": key})
+
+
+def passing_screen() -> MagicMock:
+    screen = MagicMock()
+    screen.evaluate.return_value = Decision(9, "技能匹配", "engineering")
+    return screen
 
 
 class PanelTests(unittest.TestCase):
@@ -110,7 +117,7 @@ class PanelTests(unittest.TestCase):
 
     def test_order_quota_and_duplicate(self) -> None:
         with TemporaryDirectory() as tmp, patch.object(pipeline, "DEFAULT_HISTORY", Path(tmp) / "test.db"), \
-                patch.object(pipeline, "Screen"), patch.object(pipeline.browser, "open_browser") as launch, \
+                patch.object(pipeline, "Screen", return_value=passing_screen()), patch.object(pipeline.browser, "open_browser") as launch, \
                 patch.object(pipeline.browser, "listing") as listing, \
                 patch.object(pipeline.browser, "detail", side_effect=lambda d, t, p, card: card), \
                 patch("src.panel.apply.send") as send:
@@ -129,12 +136,12 @@ class PanelTests(unittest.TestCase):
                 patch("src.panel.apply.send") as send:
             db = JobHistory(Path(tmp) / "test.db")
             task = Task(Plan.parse(dict(PLAN, submit=False)), pipeline.cycle)
-            pipeline.process(task, MagicMock(), db, MagicMock(), 1, job("1"), datetime.now(timezone.utc))
+            pipeline.process(task, MagicMock(), db, passing_screen(), 1, job("1"), datetime.now(timezone.utc))
             send.assert_not_called()
             self.assertEqual(task.counts["matched"], 1)
             task = Task(Plan.parse(PLAN), pipeline.cycle)
             screen = MagicMock()
-            screen.accepts.side_effect = lambda j: task.stop()
+            screen.evaluate.side_effect = lambda j: task.stop() or Decision(9, "技能匹配", "engineering")
             with self.assertRaises(Stopped):
                 pipeline.process(task, MagicMock(), db, screen, 1, job("1"), datetime.now(timezone.utc))
             send.assert_not_called()
@@ -166,13 +173,13 @@ class PanelTests(unittest.TestCase):
             db.save([job("1")], "browser-detail")
             self.assertTrue(db.reserve("jobsdb", "1", 50))
             task = Task(Plan.parse(PLAN), pipeline.cycle)
-            pipeline.process(task, MagicMock(), db, MagicMock(), 1, job("1"), datetime.now(timezone.utc))
+            pipeline.process(task, MagicMock(), db, passing_screen(), 1, job("1"), datetime.now(timezone.utc))
             detail.assert_not_called()
             self.assertEqual(task.counts["sent"], 0)
 
     def run_pages(self, plan: dict, pages: list[Listing], outcomes: list[str]) -> dict:
         with TemporaryDirectory() as tmp, patch.object(pipeline, "DEFAULT_HISTORY", Path(tmp) / "test.db"), \
-                patch.object(pipeline, "Screen"), patch.object(pipeline.browser, "open_browser") as launch, \
+                patch.object(pipeline, "Screen", return_value=passing_screen()), patch.object(pipeline.browser, "open_browser") as launch, \
                 patch.object(pipeline.browser, "listing", side_effect=pages) as listing, \
                 patch.object(pipeline.browser, "inspect_page"), \
                 patch.object(pipeline.browser, "detail", side_effect=lambda d, t, p, card: card), \

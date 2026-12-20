@@ -45,6 +45,7 @@ textarea{resize:vertical;line-height:1.7}
 .right{display:flex;flex-direction:column;gap:20px;min-width:0}
 .progress{background:linear-gradient(117deg,#153238,#113f3b);color:#fff;border:0}
 #badge{border-radius:20px;color:#bcf6cd;background:#ffffff12;padding:4px 13px}
+#scores{margin-top:12px;font-size:13px;color:#c0d9d4;line-height:1.6}
 #result{margin-top:14px;font-size:13px;color:#bcf6cd;line-height:1.8}
 @media(max-width:520px){.stats div b{display:block;margin:0}}
 #badge[data-state=paused]{background:#ffdc9d;color:#674409}
@@ -67,7 +68,8 @@ h3{margin:6px 0;font-size:22px}
 .controls{gap:10px}
 .controls button{flex:1;margin-top:20px;background:transparent;border-color:#ffffff50}
 #resume{background:#bcf6cd;color:#153238}
-.activity{flex:1}
+.activity{flex:1;min-width:0}
+#audit{overflow-wrap:anywhere}
 ol{list-style:none;padding:0;margin-top:16px;overflow:auto;max-height:235px}
 li{display:flex;gap:16px;padding:10px 0;font-size:13px;overflow-wrap:anywhere}
 li+li{border-top:1px solid #eef2f0}
