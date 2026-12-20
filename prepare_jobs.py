@@ -5,7 +5,7 @@ import json
 import sqlite3
 import subprocess
 import tempfile
-from datetime import date
+from datetime import date, timedelta
 from functools import partial
 from pathlib import Path
 
@@ -67,7 +67,12 @@ def run(args):
             raise ValueError("该职位已排除或已标记申请，停止材料准备")
         selected = [(job, match, fact)]
     else:
-        remaining, pool, selected = daily_ranking(history.jobs(), profile, facts, args.day, args.target, args.top)
+        days = profile.get("recent_days")
+        if days is not None and (type(days) is not int or not 1 <= days <= 3650):
+            raise ValueError("recent_days 应在 1 到 3650 之间")
+        # 这是本地最后看到岗位的日期，不代表网站当前仍在招聘。
+        since = args.day - timedelta(days=days - 1) if days else None
+        remaining, pool, selected = daily_ranking(history.jobs(since=since), profile, facts, args.day, args.target, args.top)
         summary.update(daily_target=args.target, remaining=remaining, priority_limit=args.top,
                        candidate_ids=[j.get_platform_data("job_id") for j, _, _ in pool],
                        candidate_keys=[f"{j.platform}/{j.get_platform_data('job_id')}" for j, _, _ in pool])
@@ -79,6 +84,12 @@ def run(args):
             for rank, (j, match, _) in enumerate(selected, 1)
         ]
 
+    if args.mode == "recommend" and not args.resume:
+        print("离线候选，仅供核对，未验证是否在招。")
+        for item in summary["recommendations"]:
+            print(f'{item["rank"]}. {item["company"]} | {item["title"]} | {item["job_url"]}')
+        if not selected:
+            print("暂无符合条件的候选，或当天目标已用完。")
     packages = []
     summary["results"] = []
     summary["errors"] = []
@@ -122,7 +133,7 @@ def run(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, epilog="用 main.py plan 检查当天配额、模型和材料。用 main.py --platform jobsdb --help 查看在线选项。")
     modes = parser.add_subparsers(dest="mode", required=True)
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--cv", type=Path, required=True, help="结构化 CV YAML")

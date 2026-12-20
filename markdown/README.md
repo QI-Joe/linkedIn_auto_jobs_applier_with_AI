@@ -1,6 +1,8 @@
 # V1 使用与验证入口
 
-当前开发分支 `fix/upload-coverletter`。本地 `0ac7b02` 合并了交接提交 `8de05f4` 与 `origin/main` 的 `1bf9301`，两侧的工作都在本分支。后续改动见 [V1 设计](design/v1.md) 和 [验证记录](v1-checks.md)。
+先看[每日启动、模型选择与配额](2026-12-20-daily-plan.md)。默认历史库为本地文件。`main.py plan` 只预览，`main.py recommend` 只做本地推荐和可选材料准备。
+
+每日计划与 Flash 选项在 `feat/daily-plan-flash`，基于合并后的 `origin/main`（`0e4c413`）。本地 `0ac7b02` 合并了交接提交 `8de05f4` 与 `origin/main` 的 `1bf9301`，两侧的工作都在本分支。后续改动见 [V1 设计](design/v1.md) 和 [验证记录](v1-checks.md)。
 
 **验证范围**　两站均已用真实 Chrome 验证列表、详情和申请入口。JobsDB 实投 5 份，均复用既有简历并收到回执。LinkedIn 用账户原有选项预览到了最终审阅页，未上传或真实提交。自动核验没有找到与本机工程师版一致的可用简历，已按预期停止。详见[本轮记录](2026-12-20-reviewed-applications.md)。未设置定时运行。
 
@@ -54,7 +56,7 @@ $docs = @("--resume","data_folder/resume.docx","--cover-template","data_folder/l
 
 - 两站优先查找站内简历。加 `--cache-only` 后，无法确认同一版本就停止，不会新增简历。该开关仍允许 JobsDB 上传岗位专用求职信。
 - **JobsDB** 运行前安装 `requirements.txt`，需要 Chrome、驱动、Windows Word，以及 `env/` 下的 `config.yaml`、`secrets.yaml`、`plain_text_resume.yaml` 与 `backup.yaml`。邮箱验证可能需手工完成。搜索沿用香港 AI Engineer、最近七天及现有筛选，修改 YAML 中的 positions 不会改变该搜索。`--style A` 至 `F` 对应 `src/utils/strings.py` 的六套本地组合。可用 `--resume` 指定 PDF 或 DOCX 替换组合中的简历。默认到审阅后返回列表，查看终端统计与 `job_apply_logs/`。
-- JobsDB 在线评分、未固定时选组合和表单答题默认走 xAI。`--provider deepseek` 显式切换供应商，`--model` 可指定模型名。所选服务会收到职位、问题和相关个人资料。密钥优先读取 `XAI_API_KEY` 或 `DEEPSEEK_API_KEY`，其次读取 `secrets.yaml` 中的 `xai_api_key` 或 `deepseek_api_key`。仅 xAI 兼容旧项目借用的 `openai_api_key` 字段，该字段必须存放 xAI 的密钥。两种配置都需在文件中保留 `email` 和 `password`。文档正文由本地模板生成。
+- JobsDB 在线评分、未固定时选组合和表单答题默认走 xAI。`--provider deepseek` 选择 DeepSeek Flash，`--model` 可指定模型名。所选服务会收到职位、问题和相关个人资料。密钥优先读取 `XAI_API_KEY` 或 `DEEPSEEK_API_KEY`，其次读取 `secrets.yaml` 中的 `xai_api_key` 或 `deepseek_api_key`。仅 xAI 兼容旧项目借用的 `openai_api_key` 字段，该字段必须存放 xAI 的密钥。两种配置都需在文件中保留 `email` 和 `password`。文档正文由本地模板生成。
 - **LinkedIn** 把例子中的路径换成已核对的版本目录。使用专用 Chrome 会话，一次只处理一个 Easy Apply。自动上传仅覆盖简历。可通过 `--answers data_folder/confirmed.json` 提供[该岗位的已确认答案](2026-12-20-reviewed-applications.md)。遇到无法复用或上传的简历、未确认的问题或不确定的步骤时，程序在交互终端等待人工核对，按键后关闭窗口。手动投递不自动进入本机计数。
 
 ### JobsDB 单岗位草稿验收

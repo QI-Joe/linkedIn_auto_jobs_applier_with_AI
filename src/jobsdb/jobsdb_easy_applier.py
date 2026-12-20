@@ -15,7 +15,6 @@ from src.jobsdb.resume_cache import choose_cached
 from src.jobsdb.scraper import (apply_link, attachments_visible, checked_continue, detail_panel,
                                 ensure_selected_resume, listing_cards, read_detail_fields, step,
                                 success_page, wait_for_upload_fields)
-from datetime import date
 from src.jobsdb.snapshot import read_jobs
 from src.preparation.history import DEFAULT_HISTORY, JobHistory, legacy_job, onsite_eligible
 from lxml import html
@@ -53,12 +52,15 @@ class JobsDBEasyApplier(BaseEasyApplier):
     Handles JobsDB application forms with page navigation instead of modals.
     """
     
-    def __init__(self, driver: Any, resume_dir: Optional[str], set_old_answers: List, gpt_answerer: Any, resume_generator_manager, history_path=None):
+    def __init__(self, driver: Any, resume_dir: Optional[str], set_old_answers: List, gpt_answerer: Any, resume_generator_manager: Any,
+                 history_path: str | Path | None = None,
+                 platform_limit: int | None = None) -> None:
         super().__init__(driver, resume_dir, set_old_answers, gpt_answerer, resume_generator_manager)
         self.base_url = "https://hk.jobsdb.com"
         self.cover_letter_operator = CoverLetterPDF()
         self.logging_system: logBase = logBase(LOG_PATH)
-        self.history = JobHistory(history_path or DEFAULT_HISTORY)
+        limits = {"jobsdb": platform_limit} if platform_limit is not None else None
+        self.history = JobHistory(history_path or DEFAULT_HISTORY, platform_limits=limits)
         self.cache_only = False
         self.allow_submit = False
         self.daily_limit = 50
@@ -108,7 +110,7 @@ class JobsDBEasyApplier(BaseEasyApplier):
                 for index in range(len(self._get_all_job_cards())):
                     if len(seen) >= self.max_jobs:
                         break
-                    if self.allow_submit and len(self.history.attempts(date.today())) >= self.daily_limit:
+                    if self.allow_submit and not self.history.remaining("jobsdb", self.daily_limit):
                         break
                     cards = self._get_all_job_cards()
                     if index >= len(cards):
@@ -119,7 +121,7 @@ class JobsDBEasyApplier(BaseEasyApplier):
                         continue
                     seen.add(job_id)
                     self._process_single_job_card(card, job_id)
-                if self.allow_submit and len(self.history.attempts(date.today())) >= self.daily_limit:
+                if self.allow_submit and not self.history.remaining("jobsdb", self.daily_limit):
                     break
                 if len(seen) == before or len(seen) >= self.max_jobs:
                     break

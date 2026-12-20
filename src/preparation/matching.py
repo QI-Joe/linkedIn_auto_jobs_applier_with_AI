@@ -142,14 +142,44 @@ def daily_ranking(jobs, profile, facts, day: date, target: int, priority: int):
         date.fromisoformat(str(value))
     remaining = max(0, target - sum(str(v) == day.isoformat() for v in applied.values()))
     ranked = []
+    preferred = {name.casefold() for name in strings(profile.get("priority_companies", []), "priority_companies")}
+    engineering = profile.get("engineering_screen") is True
+    if engineering:
+        from src.jobsdb.fit import block_reason
+        specialties = strings(profile.get("verify_specialties", []), "verify_specialties")
+        missing = [term for term in specialties if not any(contains(f.text, term) for f in facts)]
     for job in jobs:
         key = f"{job.platform}/{job.get_platform_data('job_id')}"
         if key in applied or job.apply_method in {"Applied", "UnknownSubmission"}:
             continue
+        if engineering:
+            if block_reason(job.title, job.description):
+                continue
+            required = re.findall(
+                r"(?:solid experience with|strong proficiency in|expertise in|must be proficient in|"
+                r"must have experience (?:in|with))\s+([^.;\n]{1,90})", job.description, re.I)
+            if any(contains(text, term) for text in required for term in missing):
+                continue
         match, fact = evaluate(job, profile, facts)
+        if engineering and len(match["skills"]) < 2:
+            continue
+        if job.company.strip().casefold() in preferred:
+            match["reasons"].append("在手动关注公司名单内")
         if not match["excluded"] and (match["skills"] or match["role_match"]):
             ranked.append((job, match, fact))
-    ranked.sort(key=lambda row: (-row[1]["score"], -bool(row[1]["requirements"]),
+    # 公司偏好仅在相同匹配分数下优先，不能抵消不满足的招聘条件。
+    ranked.sort(key=lambda row: (-row[1]["score"], row[0].company.strip().casefold() not in preferred,
+                                 -bool(row[1]["requirements"]),
                                  row[0].get_platform_data("job_id")))
     pool = ranked[:remaining]
-    return remaining, pool, pool[:priority]
+    top = []
+    companies = set()
+    for row in pool:
+        company = row[0].company.strip().casefold()
+        if profile.get("one_per_company") is True and company in companies:
+            continue
+        top.append(row)
+        companies.add(company)
+        if len(top) == priority:
+            break
+    return remaining, pool, top

@@ -33,6 +33,7 @@ from src.utils.utils import chromeBrowserOptions
 from src.preparation.history import JobHistory, DEFAULT_HISTORY
 from src.linkedin.review import Package, review
 from src.linkedin.questions import load_answers
+from src.utils.llm_providers import DEFAULT_MODELS
 
 # Windows consoles default to GBK/cp936 and crash on emoji prints (❌/✅/📍...).
 # Keep the console's native encoding (so Chinese still renders) but never raise
@@ -141,6 +142,10 @@ class ConfigValidator:
             raise ConfigError(f"Invalid email format in secrets file {secrets_yaml_path}.")
         if not secrets['password']:
             raise ConfigError(f"Password cannot be empty in secrets file {secrets_yaml_path}.")
+        return secrets["email"], str(secrets["password"]), ConfigValidator.model_key(provider, secrets)
+
+    @staticmethod
+    def model_key(provider: str, secrets: dict) -> str:
         if provider not in {"xai", "deepseek"}:
             raise ConfigError("不支持的模型供应商")
         key = os.getenv(provider.upper() + "_API_KEY") or secrets.get(provider + "_api_key")
@@ -149,7 +154,9 @@ class ConfigValidator:
             key = secrets.get("openai_api_key")
         if not isinstance(key, str) or not key.strip():
             raise ConfigError(f"请配置 {provider.upper()}_API_KEY 或 {provider}_api_key")
-        return secrets["email"], str(secrets["password"]), key.strip()
+        if provider == "deepseek" and key.strip().startswith("xai-"):
+            raise ConfigError("DeepSeek 配置中检测到 xAI 密钥，请核对后再运行")
+        return key.strip()
 
 
 class FileManager:
@@ -232,8 +239,13 @@ def run_jobsdb(email: str, password: str, parameters: dict, api_key: str) -> Non
 
 
 def run_linkedin(folder: Path, history_file: Path, submit: bool, daily_limit: int,
-                 cache_only: bool = False, answers: Path | None = None) -> None:
-    history = JobHistory(history_file)
+                 cache_only: bool = False, answers: Path | None = None,
+                 platform_limit: int | None = None) -> None:
+    limits = {"linkedin": platform_limit} if platform_limit is not None else None
+    history = JobHistory(history_file, platform_limits=limits)
+    if submit and not history.remaining("linkedin", daily_limit):
+        click.echo("LinkedIn 当日可用名额为 0，未打开浏览器")
+        return
     package = Package.load(folder, history)
     confirmed = load_answers(answers, package.job.get_platform_data("job_id"))
     with init_browser() as browser:
@@ -249,6 +261,23 @@ def run_linkedin(folder: Path, history_file: Path, submit: bool, daily_limit: in
             raise click.ClickException("提交结果未知，已锁定。请核实后使用 resolve。")
 
 
+def check_model(provider: str, model: str) -> None:
+    """只检查一次对话接口。请求中不包含职位、简历、站点凭据。"""
+    from src.utils.llm_providers import create_llm
+    path = Path("env/secrets.yaml")
+    settings = ConfigValidator.validate_yaml_file(path) if path.exists() else {}
+    key = ConfigValidator.model_key(provider, settings)
+    llm = create_llm(provider, api_key=key, model=model, temperature=0, max_retries=0, timeout=30)
+    try:
+        reply = llm.invoke("Reply with the single digit 8 and nothing else.")
+    except Exception as exc:
+        # SDK 错误正文可能带密钥片段或请求原文。
+        raise click.ClickException(f"模型请求失败 {type(exc).__name__}，请核对网络、余额及密钥") from None
+    if str(reply.content).strip() != "8":
+        raise click.ClickException("模型已响应，但短答案格式不符合要求")
+    click.echo(f"{provider} / {model} 短答案测试通过，未启动浏览器")
+
+
 @click.command()
 @click.option("--platform", type=click.Choice(["linkedin", "jobsdb"]), required=True)
 @click.option("--package", type=click.Path(exists=True, file_okay=False, path_type=Path),
@@ -256,29 +285,49 @@ def run_linkedin(folder: Path, history_file: Path, submit: bool, daily_limit: in
 @click.option("--history", type=click.Path(dir_okay=False, path_type=Path), default=DEFAULT_HISTORY)
 @click.option("--resume", type=click.Path(exists=True, dir_okay=False, path_type=Path))
 @click.option("--provider", type=click.Choice(["xai", "deepseek"]), help="仅 JobsDB 评分、选组合和答题，默认 xai")
-@click.option("--model", help="覆盖所选供应商的默认模型")
+@click.option("--model", help="覆盖模型名。deepseek 默认 deepseek-flash，xai 默认 grok-3-mini")
 @click.option("--style", type=click.Choice(list("ABCDEF")), help="固定文档组合")
-@click.option("--max-jobs", type=click.IntRange(min=1), default=35, show_default=True)
-@click.option("--daily-limit", type=click.IntRange(min=1), default=50, show_default=True)
+@click.option("--max-jobs", type=click.IntRange(min=1), default=35, show_default=True, help="JobsDB 扫描卡片上限，非投递量")
+@click.option("--platform-limit", type=click.IntRange(min=1), help="当前平台的每日提交尝试上限，同时受 --daily-limit 限制")
+@click.option("--check-model", "probe", is_flag=True, help="仅测试 JobsDB 模型回复，调用一次付费 API，不打开网站")
+@click.option("--daily-limit", type=click.IntRange(min=1), default=50, show_default=True, help="两站当天合计提交尝试上限")
 @click.option("--answers", type=click.Path(exists=True, dir_okay=False, path_type=Path), help="LinkedIn 已确认答案 JSON")
 @click.option("--cache-only", is_flag=True, help="只复用可核验的站内简历，不上传新简历。")
 @click.option("--submit", is_flag=True, help="允许最终提交。默认只到审阅，仍可能上传附件。")
 def main(resume: Path | None, platform: str, style: str | None, max_jobs: int,
          daily_limit: int, submit: bool, package: Path | None, history: Path,
-         provider: str | None, model: str | None, cache_only: bool, answers: Path | None) -> None:
+         provider: str | None, model: str | None, cache_only: bool, answers: Path | None,
+         platform_limit: int | None, probe: bool) -> None:
     try:
         if platform == "linkedin":
+            if probe or click.get_current_context().get_parameter_source("max_jobs") == click.core.ParameterSource.COMMANDLINE:
+                raise click.UsageError("LinkedIn 一次只处理一个材料包，不能使用 --max-jobs 或 --check-model")
             if not package or resume or style or provider or model:
                 raise click.UsageError("LinkedIn 请使用 --package 指定已审阅的材料目录，不接受文档或模型选项")
-            run_linkedin(package, history, submit, daily_limit, cache_only, answers)
+            run_linkedin(package, history, submit, daily_limit, cache_only, answers, platform_limit)
             return
         if package or answers:
             raise click.UsageError("--package 和 --answers 仅用于 LinkedIn")
+        provider = provider or "xai"
+        model = model or DEFAULT_MODELS[provider]
+        if probe:
+            if submit:
+                raise click.UsageError("--check-model 不得与 --submit 同用")
+            check_model(provider, model)
+            return
+        click.echo(f"JobsDB | {provider} / {model} | 最多扫描 {max_jobs} 张卡片")
+        if submit:
+            limits = {"jobsdb": platform_limit} if platform_limit is not None else None
+            left = JobHistory(history, platform_limits=limits).remaining("jobsdb", daily_limit)
+            click.echo(f"允许提交，今日剩余最多 {left} 次")
+            if not left:
+                return
+        else:
+            click.echo("审阅模式，仍可能上传附件和保存草稿")
         secrets_file, config_file, text_cv, output = FileManager.validate_data_folder(Path("env"))
         parameters = ConfigValidator.validate_config(config_file)
-        provider = provider or "xai"
         email, password, api_key = ConfigValidator.validate_secrets(secrets_file, provider)
-        parameters.update(provider=provider, model=model, cache_only=cache_only)
+        parameters.update(provider=provider, model=model, cache_only=cache_only, platform_limit=platform_limit)
         parameters.update(uploads=FileManager.file_paths_to_dict(resume, text_cv),
                           outputFileDirectory=output, allow_submit=submit, style=style,
                           max_jobs=max_jobs, daily_limit=daily_limit, history=history)

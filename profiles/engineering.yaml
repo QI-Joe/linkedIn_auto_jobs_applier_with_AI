@@ -1,0 +1,23 @@
+# 离线推荐偏好，不影响在线投递。个人修改请另存为 data_folder/preferences.yaml。
+engineering_screen: true
+recent_days: 14
+# 当岗位明确要求熟练使用而结构化经历未记录时，不列入前五。
+verify_specialties: [Microsoft Azure, AWS, GCP, Kubernetes, Spring Boot, Java EE, SAP, Salesforce, MATLAB, Simulink]
+one_per_company: true
+# 只填已经确认的公司全名。不要把中介公司的规模当成最终雇主的规模。
+priority_companies: []
+positions:
+  - AI Engineer
+  - Software Developer
+  - Software Engineer
+  - AI Developer
+  - Machine Learning Engineer
+  - AI Researcher
+  - Backend Engineer
+  - AI Technologist
+  - Forward Deployed Engineer
+  - AI Application Engineer
+  - AI Programmer
+  - 後端工程師
+skills: [Python, NLP, LLM, PyTorch, RAG, SQL, React, TypeScript, Docker, WebSocket, Firebase, MCP, MongoDB, Swift, machine learning, JavaScript, graph, data analysis, blockchain, backend]
+excluded_titles: [Product Builder, Business Analyst, Sales, Growth Engineer]

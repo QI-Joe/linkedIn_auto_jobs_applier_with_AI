@@ -12,7 +12,7 @@ ROLE = re.compile(
 YEARS = re.compile(
     r"(?:at least|minimum(?: of)?|must have|require[ds]?|need)\s*(?:of\s*)?"
     r"(?:[3-9]|\d{2}|three|four|five|six|seven|eight|nine|ten)(?:\+|\s*[-–]\s*\d+)?\s*years?"
-    r"|(?<![\d-])(?:[3-9]|\d{2})\+?\s*years?['’]?\s+(?:of\s+)?(?:professional\s+|relevant\s+)?experience"
+    r"|(?<![\d-])(?:[3-9]|\d{2})(?:\+|\s*[-–]\s*\d+)?\s*years?['’]?\s+(?:of\s+)?(?:professional\s+|relevant\s+)?experience"
     r"|(?<![\d-])(?:[3-9]|\d{2})\+\s*years?\s+of\s+(?:hands-on|full-time|post-qualification|industry)"
     r"|\b(?:three|four|five|six|seven|eight|nine|ten)(?: to \w+)? years of (?:relevant |prior )?(?:work )?experience"
     r"|[3-9]\s*年(?:以上|或以上).{0,15}(?:工作|經驗|经验)", re.I,

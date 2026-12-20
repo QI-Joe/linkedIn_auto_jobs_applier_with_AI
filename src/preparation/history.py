@@ -37,7 +37,8 @@ def onsite_eligible(job):
 
 
 class JobHistory:
-    def __init__(self, path):
+    def __init__(self, path: str | Path, *, platform_limits: dict[str, int] | None = None) -> None:
+        self.platform_limits = dict(platform_limits or {})
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self.connect()) as db:
@@ -132,6 +133,17 @@ class JobHistory:
             rows = db.execute("SELECT platform,job_id FROM attempts WHERE day=?", (day.isoformat(),))
             return {f"{platform}/{job_id}" for platform, job_id in rows}
 
+    def _remaining(self, db: sqlite3.Connection, day: str, platform: str, limit: int) -> int:
+        # SUCCESS 和 UNKNOWN 都占名额，防止不确定回执触发补投。
+        counts = dict(db.execute("SELECT platform,count(*) FROM attempts WHERE day=? GROUP BY platform", (day,)))
+        shared = limit - sum(counts.values())
+        individual = self.platform_limits.get(platform, limit) - counts.get(platform, 0)
+        return max(0, min(shared, individual))
+
+    def remaining(self, platform: str, limit: int, day: date | None = None) -> int:
+        with closing(self.connect()) as db:
+            return self._remaining(db, (day or date.today()).isoformat(), platform, limit)
+
     def reserve(self, platform: str, job_id: str, limit: int) -> bool:
         """点击之前先占用当天名额。崩溃、超时或并发重跑均不能重复点击。"""
         with closing(self.connect()) as db, db:
@@ -141,7 +153,7 @@ class JobHistory:
                              (platform, job_id)).fetchone()
             if not row or not onsite_eligible(Job(**json.loads(row[0]))):
                 return False
-            if db.execute("SELECT count(*) FROM attempts WHERE day=?", (day,)).fetchone()[0] >= limit:
+            if not self._remaining(db, day, platform, limit):
                 return False
             inserted = db.execute("INSERT OR IGNORE INTO attempts VALUES (?,?,?,'UNKNOWN')",
                                   (platform, job_id, day))
@@ -176,11 +188,12 @@ class JobHistory:
                                 WHERE platform=? AND job_id=?""", (platform, job_id)).fetchone()
         return self._read_job(*row) if row else None
 
-    def jobs(self) -> list[Job]:
+    def jobs(self, *, since: date | None = None) -> list[Job]:
         with closing(self.connect()) as db:
             return [self._read_job(*row) for row in db.execute(
                 """SELECT data,status FROM jobs LEFT JOIN attempts USING(platform,job_id)
-                   ORDER BY platform,job_id""")]
+                   WHERE last_seen >= ? ORDER BY platform,job_id""",
+                (since.isoformat() if since else "",))]
 
 
 def legacy_job(row):

@@ -4,6 +4,7 @@ from pathlib import Path
 
 from src.live_cli import ConfigValidator
 from src.utils.simplifed_gpt import SimplifedGPT
+from src.utils.llm_providers import DEFAULT_MODELS
 
 CASES = [
     ("AI Manager", "Own team budget and people management. Hire, coach and evaluate ML engineers. Oversee Python projects."),
@@ -17,11 +18,17 @@ CASES = [
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--ids", nargs="+")
+    parser.add_argument("--provider", choices=["xai", "deepseek"], default="xai")
+    parser.add_argument("--model", help="默认使用供应商对应的模型")
     args = parser.parse_args()
-    _, _, key = ConfigValidator.validate_secrets(Path("env/secrets.yaml"))
-    if not key.startswith("xai-"):
+    path = Path("env/secrets.yaml")
+    settings = ConfigValidator.validate_yaml_file(path) if path.exists() else {}
+    key = ConfigValidator.model_key(args.provider, settings)
+    if args.provider == "xai" and not key.startswith("xai-"):
         raise ValueError("不能确认 xAI 密钥，已停止")
-    model = SimplifedGPT(key, temperature=0)
+    name = args.model or DEFAULT_MODELS[args.provider]
+    print("评分模型", args.provider, name)
+    model = SimplifedGPT(key, temperature=0, provider=args.provider, model_name=name)
     model.llm.max_retries = 0
     cases = CASES
     if args.ids:

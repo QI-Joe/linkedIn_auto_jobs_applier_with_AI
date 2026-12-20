@@ -24,7 +24,7 @@ $py = ".\.venv\Scripts\python.exe"
 ```
 
 - `$chromeDriverPath` 为本机匹配的 ChromeDriver 路径。其他两个变量为各自平台的数字职位 ID。
-- `jobsdb_candidates` 只采集，指定搜索时会合并旧日志。`checks.compare_screen --ids` 单独使用 xAI 评分，会消耗额度。
+- `jobsdb_candidates` 只采集，指定搜索时会合并旧日志。`checks.compare_screen --ids` 单独评分，默认 xAI，现可加 `--provider deepseek`，会消耗额度。
 - `jobsdb_reviewed` 是本轮定向复核工具，只处理已采集、逐条审阅的 ID，最多 10 个。它检查硬性条件，模型分数由操作人另外核对。使用特定 B 版模板的临时副本，修正行业和年限描述，原模板未改动。默认进入草稿并上传求职信，仅额外的 `--submit` 允许提交。没有雇主题时不会再次询问。有题时在 900 秒内按终端给出的路径写入题干和答案，格式见[单岗位草稿验收](README.md#jobsdb-单岗位草稿验收)。
 - `linkedin_draft --inspect-review` 只预览原有选择，不代表所选材料已核实。换成 `--verify 路径` 可用本机 PDF 检查能否从现有附件安全复用。这两种检查都不会提交。正式入口使用已核对的材料包。
 

@@ -3,6 +3,10 @@ import sys
 
 
 def main() -> int:
+    if sys.argv[1:2] == ["plan"]:
+        from src.daily_plan import plan
+        plan(args=sys.argv[2:], prog_name="main.py plan")
+        return 0
     if len(sys.argv) > 1 and (sys.argv[1] == "--platform" or sys.argv[1].startswith("--platform=")):
         from src.live_cli import main as live
         live()
