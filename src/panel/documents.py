@@ -3,6 +3,7 @@ from base64 import b64decode
 from html import escape
 from pathlib import Path
 from tempfile import mkdtemp
+from unicodedata import normalize
 
 from pypdf import PdfReader
 from selenium.webdriver.remote.webdriver import WebDriver
@@ -12,6 +13,25 @@ from src.jobsdb.letter import base_letter
 from src.preparation.materials import check_resume
 from src.utils.coverLetter import CoverLetterPDF
 from src.utils.job import Job
+
+
+class LetterCheckError(ValueError):
+    """只包含可显示的求职信校验信息。"""
+
+
+def validate_letter(path: Path, job: Job) -> None:
+    reader = PdfReader(path)
+    if len(reader.pages) != 1:
+        raise LetterCheckError("求职信页数不为一页")
+    # Chrome 的 PDF 字形映射可把工、大提取成康熙部首。只做兼容等价和空白归一。
+    def canonical(value: str) -> str:
+        return " ".join(normalize("NFKC", value).split())
+
+    text = canonical(reader.pages[0].extract_text())
+    if "[[" in text or not job.title.strip() or canonical(job.title) not in text:
+        raise LetterCheckError("求职信有未替换占位符或职位名称不符")
+    if not job.company.strip() or canonical(job.company) not in text:
+        raise LetterCheckError("求职信公司名称不符")
 
 
 def render_letter(driver: WebDriver, op: CoverLetterPDF, job: Job) -> None:
@@ -51,7 +71,4 @@ def render_letter(driver: WebDriver, op: CoverLetterPDF, job: Job) -> None:
     folder = Path(mkdtemp(dir=root, prefix="job-"))
     op.pdf = folder / f"Cover Letter-{folder.name[4:]}.pdf"
     op.pdf.write_bytes(b64decode(pdf["data"]))
-    reader = PdfReader(op.pdf)
-    text = " ".join(reader.pages[0].extract_text().split())
-    if len(reader.pages) != 1 or "[[" in text or job.title not in text or job.company not in text:
-        raise ValueError("求职信版面或信息未通过校验")
+    validate_letter(op.pdf, job)

@@ -69,6 +69,8 @@ h3{margin:6px 0;font-size:22px}
 .controls button{flex:1;margin-top:20px;background:transparent;border-color:#ffffff50}
 #resume{background:#bcf6cd;color:#153238}
 .activity{flex:1;min-width:0}
+#followList li{display:grid;gap:3px;color:var(--muted)}
+#followList a{color:var(--green);font-weight:600;text-decoration:underline;text-underline-offset:3px}
 #audit{overflow-wrap:anywhere}
 ol{list-style:none;padding:0;margin-top:16px;overflow:auto;max-height:235px}
 li{display:flex;gap:16px;padding:10px 0;font-size:13px;overflow-wrap:anywhere}

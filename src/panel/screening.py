@@ -3,7 +3,7 @@ from dataclasses import dataclass
 import json
 import re
 
-from src.jobsdb.fit import CANDIDATE_SKILLS, MIN_SCORE, block_reason, role_match
+from src.jobsdb.fit import CANDIDATE_SKILLS, MIN_SCORE, block_reason, role_match, language_requirement
 from src.utils.job import Job
 
 
@@ -16,6 +16,12 @@ FINANCE_TITLE = re.compile(
     r"|理財顧問|理财顾问|投資分析師|投资分析师|保險代理|保险代理", re.I,
 )
 CATEGORIES = {"engineering": "工程/AI", "other": "其他", "finance": "金融业务", "blocked": "硬条件不符"}
+
+TECHNICAL_TITLE = re.compile(
+    r"\b(?:engineers?|developers?|architects?|robotics?|programmers?|fde|tech lead|technical lead|"
+    r"software|data scientist|researchers?|ai intern|technology lead)\b|工程師|工程师|開發|开发|架構師|架构师|算法|機器人|机器人",
+    re.I,
+)
 
 # 仅处理送评分的副本，不改变原始岗位、资料或雇主问题答案。
 _NUMBER = r"(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|[一二三四五六七八九十兩两]+)"
@@ -47,11 +53,21 @@ Pick one category, in this priority order:
 - finance: primarily investment decisions, trading/portfolio strategy, banking
   sales, financial advice, accounting, insurance or wealth management. Exclude
   these even if they use AI. Pure software at a bank is NOT finance.
-- blocked: people management, sales targets, executive ownership or
-  a clear unmet mandatory qualification (e.g. current enrollment or
-  mandatory fluent Cantonese). Never assume eligibility or credentials.
+- blocked: primarily people management, sales targets, executive ownership or
+  explicit eligibility barriers such as mandatory current enrollment without
+  evidence. Never infer current enrollment or invent credentials. Intern or
+  graduate in a title alone is NOT proof of a student-only restriction.
+  Mentoring, leading technical delivery, owning architecture or a Lead title
+  do NOT mean line management. Judge what the person builds.
+  For engineering jobs, Cantonese is a separate interview risk. Do not block
+  or lower technical fit for it. Never claim fluency. For non-engineering
+  jobs, an explicit unmet mandatory language requirement is a barrier.
 - engineering: hands-on engineering, software, data pipelines, automation,
-  applied AI, ML, algorithm research or building technical systems.
+  applied AI, ML, algorithm research or building technical systems. Include
+  solution architecture, technical leadership, forward deployment, internships,
+  robotics, embodied AI, VLA and perception. Robotics/AI is a research interest,
+  not proof of particular hardware experience. Count transferable ML, Python,
+  real-time APIs, data pipelines and systems integration for these duties.
 - other: remaining jobs.
 Rate 1-3 for incompatible work or blocked requirements, 4-5 for incidental
 overlap or missing actual duties. Give 6-7 for plausible engineering stretch
@@ -109,9 +125,17 @@ def local_reason(job: Job) -> str:
         return "公司在排除列表中"
     if match := FINANCE_TITLE.search(job.title):
         return "金融业务类岗位 · " + match.group()
-    reason = block_reason(job.title, job.description, ignore_seniority=True)
+    technical = bool(TECHNICAL_TITLE.search(job.title))
+    reason = block_reason(job.title, job.description, ignore_seniority=True, technical=technical)
     if reason == "role or seniority":
-        return "职位名称命中岗位限制 · " + role_match(job.title, ignore_seniority=True).group()
+        return "职位名称命中岗位限制 · " + role_match(job.title, ignore_seniority=True, technical=technical).group()
     return {"": "", "language requirement": "命中粤语要求",
             "management or sales": "命中团队管理或销售职责",
             "missing evidence": "岗位名称或职责内容不足"}[reason]
+
+
+def assess_reply(job: Job, text: str) -> Decision:
+    decision = parse_decision(text)
+    if TECHNICAL_TITLE.search(job.title) and language_requirement(job.description):
+        return Decision(decision.score, decision.reason + " · 注意岗位有粤语要求", decision.category)
+    return decision

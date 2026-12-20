@@ -67,6 +67,20 @@ function render(s) {
     $("arc").setAttribute("stroke-dasharray",100*count/plan.target+" 100");
     for(const key of ["found","scanned","matched","skipped","review"]) $(key).textContent = s[key];
   }
+  if(JSON.stringify(last.followups)!==JSON.stringify(s.followups)){
+    const items=s.followups||[];
+    $("followups").hidden=!items.length;
+    $("followCount").textContent=items.length+" 个 · 点击职位查看原页";
+    $("followList").replaceChildren(...items.map(item=>{
+      const row=document.createElement("li"), link=document.createElement("a");
+      link.href=item.url;
+      link.target="_blank";
+      link.rel="noopener noreferrer";
+      link.textContent=item.title+" / "+item.company;
+      row.append(link,document.createTextNode(item.reason));
+      return row;
+    }));
+  }
   if(!last.state || JSON.stringify(last.events)!==JSON.stringify(s.events)){
     const rows=(s.events||[{text:"启动后，这里会显示检索、筛选和提交结果。"}]).map(e=>{
       const li=document.createElement("li"), time=document.createElement("time");

@@ -62,6 +62,10 @@ software engineering</textarea>
         <p id="result" role="status" hidden></p>
         <div class="controls"><button id="resume" hidden>恢复任务</button><button id="stop" hidden>停止任务</button></div>
       </section>
+      <section class="card activity" id="followups" hidden>
+        <div class="heading"><h2>需跟进</h2><span id="followCount"></span></div>
+        <ol id="followList"></ol>
+      </section>
       <section class="card activity">
         <div class="heading"><h2>运行记录</h2><span>最新在前</span></div>
         <ol id="events" aria-live="polite"></ol>

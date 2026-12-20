@@ -333,7 +333,8 @@ class JobsDBEasyApplier(BaseEasyApplier):
 
     def _should_apply_by_button_text(self, button_text: str) -> bool:
         """Decide whether to apply based on button text"""
-        return button_text.strip().casefold() == "quick apply"
+        from src.jobsdb.preparation import apply_label
+        return apply_label(button_text) == "quick apply"
 
     def _confirmed_button(self, button: WebElement | None, job_id: str) -> bool:
         if button is None or not self._should_apply_by_button_text(button.text):

@@ -43,10 +43,12 @@ Return a single integer from 1 to 10. No explanation."""
 SCREEN = CANDIDATE + "\n" + SCREEN_RULES
 
 
-def role_match(title: str, *, ignore_seniority: bool = False) -> re.Match[str] | None:
+def role_match(title: str, *, ignore_seniority: bool = False, technical: bool = False) -> re.Match[str] | None:
     # 双职级岗位保留普通工程师通道。公司描述词不代表应聘者的职位。
     for match in ROLE.finditer(title):
         if ignore_seniority and match.group().casefold() in {"senior", "資深", "principal", "staff engineer"}:
+            continue
+        if technical and match.group().casefold() in {"architect", "架構師", "lead"}:
             continue
         part = title[match.start():]
         if re.match(r"senior\s+([^/|]{2,65}?)\s*/\s*\1(?:$|[ (,\-])", part, re.I):
@@ -77,14 +79,17 @@ def language_requirement(text: str) -> bool:
     return False
 
 
-def block_reason(title: str, description: str, *, ignore_seniority: bool = False) -> str:
+def block_reason(title: str, description: str, *, ignore_seniority: bool = False,
+                 technical: bool = False) -> str:
     if not title.strip() or len(description.strip()) < MIN_DESCRIPTION_LENGTH:
         return "missing evidence"
-    if role_match(title, ignore_seniority=ignore_seniority):
+    if role_match(title, ignore_seniority=ignore_seniority, technical=technical):
         return "role or seniority"
-    if re.search(r"manage (?:a |the )?team of|mentor senior engineers|sell insurance|sales quota|own the technical architecture|招募及管理", description, re.I):
+    if re.search(r"manage (?:a |the )?team of|sell insurance|sales quota|招募及管理", description, re.I):
         return "management or sales"
-    if language_requirement(description):
+    if not technical and re.search(r"mentor senior engineers|own the technical architecture", description, re.I):
+        return "management or sales"
+    if not technical and language_requirement(description):
         return "language requirement"
     if not ignore_seniority and experience_match(description):
         return "experience requirement"

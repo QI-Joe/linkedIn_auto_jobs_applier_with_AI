@@ -38,6 +38,7 @@ class Task:
         self.finish_reason = ""
         self.audit_path: Path | None = None
         self.scores: dict[str, Decision] = {}
+        self.followups: dict[str, dict] = {}
         self.counts = dict(scanned=0, matched=0, sent=0, skipped=0, review=0)
         # 整页发现的岗位可能多于实际处理的岗位，提前达标时不能把剩余项算作跳过。
         self.found: set[str] = set()
@@ -51,6 +52,7 @@ class Task:
                         events=list(self.events), found=len(self.found), finish_reason=self.finish_reason,
                         scored=len(scores), passed=sum(item.passed for item in scores),
                         unscored=len(self.scores) - len(scores),
+                        followups=list(self.followups.values()),
                         audit_file=str(self.audit_path) if self.audit_path else "",
                         **self.counts)
 
@@ -77,6 +79,22 @@ class Task:
             self.scores[key] = decision
             self.note(f"{decision.label} · {key} {job.title} / {job.company} · {decision.reason}",
                       "ok" if decision.passed else "info")
+
+    def follow_up(self, job: Job, reason: str) -> None:
+        """只生成核实过的平台详情链接，页面里的外部 URL 不能直接进入工作台。"""
+        key = job.get_platform_data("job_id")
+        if not key.isascii() or not key.isdecimal():
+            return
+        base = "https://hk.jobsdb.com/job/" if self.plan.platform == "jobsdb" else "https://www.linkedin.com/jobs/view/"
+        item = dict(job_id=key, title=job.title, company=job.company, reason=reason, url=base + key)
+        with self.lock:
+            self.followups[key] = item
+        if self.audit_path:
+            try:
+                with self.audit_path.with_suffix(".followup.jsonl").open("a", encoding="utf-8") as log:
+                    log.write(json.dumps(item, ensure_ascii=False) + "\n")
+            except OSError:
+                self.note("需跟进列表未写入磁盘，请在本轮工作台查看", "warn")
 
     def observe(self, ids: set[str]) -> None:
         with self.lock:

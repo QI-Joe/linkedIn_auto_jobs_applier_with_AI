@@ -31,6 +31,8 @@ def process(task: Task, driver: WebDriver, db: JobHistory, screen: Screen,
 
     def skip(reason: str, source: Job = card) -> None:
         task.explain(source, Decision(None, reason, "前置检查"))
+        if source.apply_method == "External":
+            task.follow_up(source, reason)
         task.record(key, "skipped")
 
     if not key.isascii() or not key.isdecimal():
@@ -71,6 +73,8 @@ def process(task: Task, driver: WebDriver, db: JobHistory, screen: Screen,
     task.explain(job, decision)
     task.check()
     if not decision.passed:
+        if decision.category == "blocked":
+            task.follow_up(job, decision.reason)
         task.record(key, "skipped")
         return
     if not plan.submit:
@@ -82,9 +86,12 @@ def process(task: Task, driver: WebDriver, db: JobHistory, screen: Screen,
         if deadline and deadline <= datetime.now(timezone.utc):
             raise ValueError("已超出发布时间范围")
 
-    from src.panel.apply import send
+    from src.panel.apply import Review, send
+    from src.panel.documents import LetterCheckError
     try:
         result = send(driver, db, job, guard)
+    except LetterCheckError as exc:
+        result = Review(str(exc))
     except (TimeoutException, ValueError) as exc:
         browser.inspect_page(driver, plan.platform)
         if "站内未找到唯一可核验的简历" in str(exc):
@@ -101,6 +108,9 @@ def process(task: Task, driver: WebDriver, db: JobHistory, screen: Screen,
         browser.inspect_page(driver, plan.platform)
         task.record(key, "review")
         reason = "雇主问题缺少确认答案" if result == "QUESTIONS" else "附件、问题或页面未核实"
+        if isinstance(result, Review):
+            reason = result.reason
+        task.follow_up(job, reason)
         task.note(f"待核对 · {key} {job.title} · {reason}", "warn")
 
 

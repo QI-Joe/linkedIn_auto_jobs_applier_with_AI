@@ -1,16 +1,36 @@
 """只有此适配器读取模型凭证。输入限于职位，不发送用户简历或表单。"""
+import json
 from pathlib import Path
 
 from src.panel.config import MODELS
-from src.panel.screening import Decision, PANEL_SCREEN, local_reason, parse_decision, scoring_text
+from src.panel.screening import Decision, PANEL_SCREEN, assess_reply, local_reason, scoring_text
 from src.utils.job import Job
 
 
+def screening_prompt(path: Path) -> str:
+    """只接受明确的在读状态，不把整份本地资料或任意指令送给模型。"""
+    if not path.exists():
+        return PANEL_SCREEN
+    profile = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(profile, dict) or type(profile.get("postgraduate_enrolled")) is not bool:
+        raise ValueError("screening_profile.json 的 postgraduate_enrolled 需要布尔值")
+    if not profile["postgraduate_enrolled"]:
+        return PANEL_SCREEN
+    return PANEL_SCREEN + """
+Confirmed candidate fact: currently enrolled in a postgraduate program
+(master's or doctorate). Meets current student and master's-or-above enrollment
+requirements. An existing degree does not contradict current enrollment.
+Do not infer a specific degree, school, graduation date or full-time status."""
+
+
 class Screen:
+    prompt = PANEL_SCREEN
+
     def __init__(self, model: str) -> None:
         from src.live_cli import ConfigValidator
         from src.utils.simplifed_gpt import SimplifedGPT
 
+        self.prompt = screening_prompt(Path("env/screening_profile.json"))
         provider, name, _ = MODELS[model]
         path = Path("env/secrets.yaml")
         settings = ConfigValidator.validate_yaml_file(path) if path.exists() else {}
@@ -23,5 +43,5 @@ class Screen:
         if reason:
             return Decision(None, reason, "本地规则")
         message = f"Job title: {scoring_text(job.title)}\nJob description:\n{scoring_text(job.description)}"
-        reply = self.client.llm.invoke([("system", PANEL_SCREEN), ("human", message)])
-        return parse_decision(reply.content)
+        reply = self.client.llm.invoke([("system", self.prompt), ("human", message)])
+        return assess_reply(job, reply.content)

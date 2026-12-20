@@ -46,10 +46,20 @@ LinkedIn [官方筛选菜单](https://www.linkedin.com/help/linkedin/answer/a507
 
 ## 工作台的筛选与复盘
 
-JobsDB 和 LinkedIn 共用 `pipeline.process`。例如一个要求五年经验的 Senior Python Engineer，若站内入口、历史与时效检查通过，`Screen.evaluate` 会检查明确的金融、管理、销售、语言等限制。工作台调用 `block_reason(ignore_seniority=True)`，不依据工龄或 Senior、Principal、Staff Engineer 等技术职级直接拒绝。`scoring_text` 仅对送评副本去除常见中英文年龄、年限和毕业年份表达。模型读取不含候选人工龄的技能摘要及职位，提示词明确忽略剩余的年龄、年限和职级信息。原始职位、简历与已确认答案保持原样。
+JobsDB 和 LinkedIn 共用 `pipeline.process`。例如一个要求五年经验的 Senior Python Engineer，若站内入口、历史与时效检查通过，`Screen.evaluate` 会检查明确的金融、管理、销售、语言等限制。工作台忽略工龄和技术职级。技术岗的 Architect、Lead、指导工程师与架构职责交给模型按实际工作判断。粤语要求在技术岗改为提示，表单仍需真实答案。`scoring_text` 仅对送评副本去除常见中英文年龄、年限和毕业年份表达。模型读取不含候选人工龄的技能摘要及职位，提示词明确忽略剩余的年龄、年限和职级信息。原始职位、简历与已确认答案保持原样。
 
 模型一次返回分类、整数分数和中文理由。`Decision` 将工程、算法和 AI 实作岗位的 6–10 分判为通过，其他岗位仍需 8 分。金融业务与其他明确不符的硬条件即使返回 10 分也不会通过。银行等机构的纯技术岗位按实际职责判断。门槛由 `src/panel/screening.py` 统一定义，工作台通过 `/api/config` 读取。旧命令行仍使用原单数字协议和年限检查。
 
 `Task.explain` 在申请前把判定写入 `data_folder/screening/<任务ID>.jsonl`，并通过 `/api/status` 返回最近事件。每行包含时间、平台、关键词、职位、分类、所用模型、实际分数、门槛、通过标记与理由。前置检查和本地规则跳过时，分数和模型均为空。日志不写完整职位正文、简历、密钥或表单回答。按职位 ID 统计最近一次评分，恢复重试会保留多条记录。写入失败或返回格式异常时暂停。
 
 筛选通过只表示进入下一个环节。预览模式到此结束，真实模式才进入 `apply.send`。工龄问题仍需已确认的真实答案。缺少答案会变成待核对，成功数只计算有回执的岗位。
+
+## 申请入口、资格与需跟进
+
+`jobsdb.preparation.parse_detail` 识别同一个职位 ID 下的申请按钮。即使地址以 `/apply` 结尾，按钮文字为普通 Apply 时仍须去雇主网站。仅 Quick Apply 进入站内流程，未知标签不推断为可投。判定参考 [JobsDB 官方申请说明](https://hk.jobsdb.com/zh/career-advice/article/jobsdb%E6%90%B5%E5%B7%A5%E6%90%9C%E5%B0%8B%E5%8A%9F%E8%83%BD%E5%85%A8%E9%9D%A2%E5%8D%87%E5%91%A2)。
+
+`models.screening_prompt` 可以读取未纳入 Git 的 `env/screening_profile.json`。只接受布尔字段 `postgraduate_enrolled`，为 true 才加入当前研究生在读事实。毕业或转学时应更新本机配置。此项仅用于评分，不能代替学校、学位、全日制状态和毕业日期等具体问题的确认。
+
+以技术架构师为例，模型评估实际搭建的系统、可迁移技能和是否以人员管理为主。站内申请通过筛选后，`documents.validate_letter` 使用 Unicode NFKC 归一化比较 PDF 提取的岗位和公司名称，保留单页与占位符校验。`apply.missing_questions` 对比题干与已确认答案，缺少时返回 `Review`，不会猜填。
+
+`pipeline.process` 将站外岗位、模型明确判定资格不符的岗位和需要核对的申请交给 `Task.follow_up`。面板在“需跟进”按 ID 显示平台详情链接和原因，申请环节待核对仍单独计数。链接仅由固定平台域名和数字 ID 组成。记录落在 `data_folder/screening/<任务ID>.followup.jsonl`，与原评分日志分开，不保存已选答案。站外岗位不调用模型，不直接打开第三方网站。

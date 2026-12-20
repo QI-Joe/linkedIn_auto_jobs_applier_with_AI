@@ -1,5 +1,6 @@
 """只使用缓存简历。两个站点的提交前均再次检查停止信号和职位时效。"""
 from collections.abc import Callable
+from dataclasses import dataclass
 import json
 from pathlib import Path
 
@@ -24,7 +25,25 @@ from src.utils.strings import DOCUMENT_STYLE
 from src.utils.ui_ready import action_ready
 
 
-def jobsdb(driver: WebDriver, db: JobHistory, job: Job, guard: Callable[[], None]) -> str:
+@dataclass(frozen=True)
+class Review:
+    reason: str
+
+
+def missing_questions(questions: list[dict], answers: dict) -> Review | None:
+    """只展示未确认的题干，不写入已选答案、表单值或联系方式。"""
+    if not questions:
+        return Review("未识别雇主问题，请核对表单")
+    missing = []
+    for index, question in enumerate(questions, 1):
+        label = question["question"]
+        if not label or label not in answers:
+            title = " ".join(label.split())[:160] if label else f"第 {index} 题未识别"
+            missing.append(title)
+    return Review("雇主问题待确认 · " + " / ".join(missing)) if missing else None
+
+
+def jobsdb(driver: WebDriver, db: JobHistory, job: Job, guard: Callable[[], None]) -> str | Review:
     key = job.get_platform_data("job_id")
     bot = JobsDBEasyApplier(driver, None, [], None, None, db.path)
     bot.daily_limit = DAILY_LIMIT
@@ -41,13 +60,12 @@ def jobsdb(driver: WebDriver, db: JobHistory, job: Job, guard: Callable[[], None
     guard()
     if stage.startswith("/role-requirement"):
         path = Path("env/panel_answers.json")
-        if not path.exists():
-            return "QUESTIONS"
-        answers = json.loads(path.read_text(encoding="utf-8-sig"))
+        answers = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
         form = wait.until(lambda d: d.find_element(By.TAG_NAME, "form"))
         questions = fill_questions(html.fromstring(form.get_attribute("outerHTML")), {})
-        if not questions or not all(q["question"] in answers for q in questions):
-            return "QUESTIONS"
+        pending = missing_questions(questions, answers)
+        if pending:
+            return pending
         fill_confirmed(driver, key, stage, form, questions, answers)
         checked_continue(driver, key, stage)
     guard()
@@ -74,7 +92,7 @@ def linkedin(driver: WebDriver, db: JobHistory, job: Job, guard: Callable[[], No
     return review(driver, db, package, True, DAILY_LIMIT, cache_only=True, answers=answers, before_submit=guard)
 
 
-def send(driver: WebDriver, db: JobHistory, job: Job, guard: Callable[[], None]) -> str:
+def send(driver: WebDriver, db: JobHistory, job: Job, guard: Callable[[], None]) -> str | Review:
     home = driver.current_window_handle
     try:
         guard()

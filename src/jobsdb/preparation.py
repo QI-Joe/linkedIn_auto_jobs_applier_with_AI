@@ -30,6 +30,11 @@ def read_detail(path: Path) -> Job:
     return parse_detail(root, known_id)
 
 
+def apply_label(text: str) -> str:
+    # JobsDB 普通 Apply 尾部可能带不可见的 word joiner。
+    return " ".join(text.replace("\u2060", "").split()).casefold()
+
+
 def parse_detail(root, known_id=""):
     """没有站内申请按钮的详情也归档；ID 必须来自本平台职位地址。"""
     def field(name):
@@ -53,9 +58,10 @@ def parse_detail(root, known_id=""):
         raise ValueError("JobsDB 详情缺少唯一的职位 ID")
     job_id = ids.pop()
     method = "Unknown"
-    if native and field("job-detail-apply").casefold() == "quick apply":
+    label = apply_label(links[0].text_content()) if len(links) == 1 else ""
+    if native and label == "quick apply":
         method = "Quick Apply"
-    elif apply_url and url.hostname != "hk.jobsdb.com":
+    elif (native and label == "apply") or (apply_url and url.hostname != "hk.jobsdb.com"):
         method = "External"
     job = Job(field("job-detail-title"), field("advertiser-name"), field("job-detail-location"),
               f"https://hk.jobsdb.com/job/{job_id}", method, platform="jobsdb")
