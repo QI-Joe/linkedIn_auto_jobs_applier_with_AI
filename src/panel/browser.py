@@ -1,4 +1,6 @@
 """面板按任务选择专用 Chrome 的显示模式。拒绝访问、登录失效或结构变化时停止轮询。"""
+from dataclasses import dataclass
+import re
 import subprocess
 from urllib.parse import parse_qs, urlsplit
 
@@ -44,27 +46,75 @@ def inspect_page(driver: WebDriver, site: str) -> str:
     return text.casefold()
 
 
-def listing(driver: WebDriver, task: Task, page: int) -> list[Job]:
+@dataclass(frozen=True)
+class Listing:
+    cards: list[Job]
+    last: bool = False
+
+
+def last_page(markup: str) -> bool:
+    """只采信明确的末页信号。没有分页控件时由调用方检查下一页是否为空或重复。"""
+    root = html.fragment_fromstring(markup, create_parent="div", parser=html.HTMLParser(no_network=True))
+    nodes = root.xpath('.//a[@rel="next" or starts-with(@data-automation,"page-")]'
+                       '|.//button[@aria-label or @data-testid]'
+                       '|.//*[@role="navigation" or self::nav]//*[self::a or self::button]')
+    forward = []
+    for node in nodes:
+        label = (node.get("aria-label") or node.get("title") or node.text_content()).strip().casefold()
+        if ("next" in node.get("rel", "").split() or label in {"next", "next page", "下一页", "下一頁"}
+                or node.get("data-testid") == "pagination-next"):
+            forward.append(node)
+    if forward:
+        return all("disabled" in item.attrib or item.get("aria-disabled") == "true" for item in forward)
+    # JobsDB 末页可能直接省略 Next，仅保留有当前页标记的数字页码。
+    for nav in root.xpath('.//nav|.//*[@role="navigation"]'):
+        current = nav.xpath('.//*[@aria-current="page"]')
+        if len(current) != 1:
+            continue
+        numbers = [el.text_content().strip() for el in nav.xpath(".//a|.//button")]
+        pages = [int(n) for n in numbers if n.isdecimal() and len(n) < 7]
+        number = current[0].text_content().strip()
+        if pages and number.isdecimal() and len(number) < 7 and int(number) > 1:
+            return max(pages) <= int(number)
+    return False
+
+
+def listing(driver: WebDriver, task: Task, page: int) -> Listing:
     site = task.plan.platform
     driver.get(address(task.plan, task.keyword, page))
+    previous = None
 
-    def ready(browser: WebDriver) -> tuple[list[Job]] | None:
+    def ready(browser: WebDriver) -> Listing | None:
+        nonlocal previous
         task.check()
         text = inspect_page(browser, site)
-        if any(s in text for s in ("no matching jobs", "no results found", "no jobs found", "未找到符合")):
-            return ([],)
-        try:
-            cards = parse_listing(browser.current_url, browser.page_source)
-        except ValueError:
+        # 旧 DOM 或加载中的空占位不能被当成末页。等待卡片身份和申请状态稳定。
+        if not browser.execute_script("""return document.readyState === 'complete' &&
+            !document.querySelector('main[aria-busy="true"], [componentkey="SearchResultsMainContent"][aria-busy="true"]')"""):
+            previous = None
             return None
+        markup = browser.page_source
+        empty = re.search(r"\b(?:no matching jobs|no results found|no jobs found|no jobs match|"
+                          r"no results for|0 jobs found)\b|未找到符合|沒有符合|没有符合", text)
+        try:
+            cards = parse_listing(browser.current_url, markup)
+        except ValueError:
+            if not empty:
+                previous = None
+                return None
+            cards = []
         if site == "linkedin" and any(j.get_platform_data("listing_layout") == "public" for j in cards):
             raise Pause("LinkedIn 返回访客页面，需要核对专用配置的登录状态")
-        return (cards,)
+        identity = tuple((j.get_platform_data("job_id"), j.apply_method, j.date_posted) for j in cards)
+        if identity != previous:
+            previous = identity
+            return None
+        return Listing(cards, not cards or last_page(markup))
 
     try:
-        return WebDriverWait(driver, 16).until(ready)[0]
+        return WebDriverWait(driver, 16).until(ready)
     except TimeoutException:
-        raise Pause("无法识别职位列表，请核对登录和页面结构") from None
+        raise Pause("无法识别稳定的职位列表，请核对登录和页面结构") from None
 
 
 def detail(driver: WebDriver, task: Task, page: int, card: Job) -> Job | None:

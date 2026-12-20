@@ -52,7 +52,12 @@ software engineering</textarea>
           </div>
           <div class="details"><small>当前关键词</small><h3 id="current">等待任务启动</h3><div id="summary"></div></div>
         </div>
-        <div class="stats"><div>已检查 <b id="scanned">0</b></div><div>匹配 <b id="matched">0</b></div><div>待核对 <b id="review">0</b></div></div>
+        <div class="stats">
+          <div>找到 <b id="found">0</b></div><div>已检查 <b id="scanned">0</b></div>
+          <div>匹配 <b id="matched">0</b></div><div>跳过 <b id="skipped">0</b></div>
+          <div>待核对 <b id="review">0</b></div>
+        </div>
+        <p id="result" role="status" hidden></p>
         <div class="controls"><button id="resume" hidden>恢复任务</button><button id="stop" hidden>停止任务</button></div>
       </section>
       <section class="card activity">
@@ -61,7 +66,7 @@ software engineering</textarea>
       </section>
     </div>
   </div>
-  <footer>仅本机访问　·　关闭标签页不影响任务　·　每 30 分钟复查新职位，达标即停　·　两个平台每日共用 50 次提交额度</footer>
+  <footer>仅本机访问　·　关闭标签页不影响任务　·　达标或查完即结束，不自动重跑　·　两个平台每日共用 50 次提交额度</footer>
 </main>
 <dialog id="confirm"><h2 id="question"></h2><p id="explain"></p>
 <div><button id="cancel">取消</button><button class="primary" id="accept">确认</button></div></dialog>

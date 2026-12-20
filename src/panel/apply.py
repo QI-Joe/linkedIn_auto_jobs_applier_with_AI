@@ -21,6 +21,7 @@ from src.preparation.history import JobHistory
 from src.preparation.materials import check_resume, digest
 from src.utils.job import Job
 from src.utils.strings import DOCUMENT_STYLE
+from src.utils.ui_ready import action_ready
 
 
 def jobsdb(driver: WebDriver, db: JobHistory, job: Job, guard: Callable[[], None]) -> str:
@@ -56,7 +57,7 @@ def jobsdb(driver: WebDriver, db: JobHistory, job: Job, guard: Callable[[], None
     if job.title not in body or job.company not in body or len(buttons) != 1:
         return "NEEDS_REVIEW"
     button = buttons[0]
-    if not button.is_enabled() or not button.is_displayed() or button.text.replace("\u2060", "").strip().casefold() != "submit application":
+    if not action_ready(driver, button, "Submit application"):
         return "NEEDS_REVIEW"
     bot.allow_submit = True
     return bot.submit_review(button, before_submit=guard)

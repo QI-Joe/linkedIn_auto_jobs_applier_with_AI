@@ -18,6 +18,7 @@ from src.linkedin.questions import complete_step
 from src.preparation.history import JobHistory, onsite_eligible
 from src.preparation.materials import check_resume, digest
 from src.utils.job import Job
+from src.utils.ui_ready import action_ready
 
 
 @dataclass(frozen=True)
@@ -96,6 +97,8 @@ def _advance(driver: WebDriver, history: JobHistory, package: Package,
     driver.get(job.link)
     wait = WebDriverWait(driver, 15)
     start = wait.until(scraper.easy_apply_button)
+    if not action_ready(driver, start, "Easy Apply"):
+        return "NEEDS_REVIEW"
     require_job(driver.current_url, job)
     start.click()
     verified_name = ""
@@ -112,7 +115,7 @@ def _advance(driver: WebDriver, history: JobHistory, package: Package,
                 print("审阅页未核实简历版本")
                 return "NEEDS_REVIEW"
             print("审阅页已核实简历文件名")
-            if not allow_submit or not button.is_enabled() or scraper.needs_input(dialog):
+            if not allow_submit or not action_ready(driver, button, label) or scraper.needs_input(dialog):
                 return "NEEDS_REVIEW"
             return submit(driver, history, job, button, daily_limit, before_submit)
         resume = scraper.resume_step(dialog)
@@ -138,7 +141,7 @@ def _advance(driver: WebDriver, history: JobHistory, package: Package,
                 wait.until(lambda d: staged.name in (field.get_attribute("value") or ""))
                 verified_name = staged.name
         # 单页应用可能复用原有按钮。防止等待附件时 Next 已被改成最终提交。
-        if not button.is_enabled() or button.text.strip() != label:
+        if not action_ready(driver, button, label):
             return "NEEDS_REVIEW"
         require_job(driver.current_url, job)
         # 附件选择可能改变控件数量。使用点击前的最新状态判断是否换页。

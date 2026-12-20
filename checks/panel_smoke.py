@@ -98,7 +98,7 @@ def verify(driver: WebDriver, temp: Path, platform: str) -> None:
 
     plan = Plan.parse(dict(platform=platform, hours=336 if platform == "jobsdb" else 1,
                            keywords=["AI engineering"], target=1, submit=True))
-    task = Task(plan, pipeline.cycle, 1800)
+    task = Task(plan, pipeline.cycle)
     # 模拟外部数据，真正执行 DOM 操作、PDF 校验、历史限额和成功回执解析。
     with patch.object(driver, "get", local_page), \
          patch.object(type(driver), "current_url", new_callable=PropertyMock, side_effect=current), \

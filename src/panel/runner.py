@@ -13,37 +13,66 @@ class Pause(Exception):
     """仅包含可显示的诊断，不转发第三方异常正文。"""
 
 
+class QuotaReached(Exception):
+    """共用额度已用尽，本次任务正常结束。"""
+
+
 class Stopped(Exception):
     pass
 
 
 class Task:
-    def __init__(self, plan: Plan, cycle: Callable[["Task"], None], interval: int) -> None:
+    def __init__(self, plan: Plan, cycle: Callable[["Task"], None]) -> None:
         self.plan = plan
         self.id = uuid4().hex
         self.cycle = cycle
-        self.interval = interval
         self.lock = RLock()
         self.cancel = Event()
         self.state = "running"
         self.keyword = ""
         self.events = deque(maxlen=80)
-        self.counts = dict(scanned=0, matched=0, sent=0, review=0)
+        self.finish_reason = ""
+        self.counts = dict(scanned=0, matched=0, sent=0, skipped=0, review=0)
+        # 整页发现的岗位可能多于实际处理的岗位，提前达标时不能把剩余项算作跳过。
+        self.found: set[str] = set()
         self.seen: set[str] = set()
         self.thread = Thread(target=self.run, name="panel-runner")
 
     def snapshot(self) -> dict:
         with self.lock:
             return dict(id=self.id, plan=asdict(self.plan), state=self.state, keyword=self.keyword,
-                        events=list(self.events), **self.counts)
+                        events=list(self.events), found=len(self.found), finish_reason=self.finish_reason,
+                        **self.counts)
 
     def note(self, message: str, kind: str = "info") -> None:
         with self.lock:
             self.events.appendleft(dict(time=datetime.now().strftime("%H:%M:%S"), text=message, kind=kind))
 
-    def count(self, name: str) -> None:
+    def observe(self, ids: set[str]) -> None:
         with self.lock:
-            self.counts[name] += 1
+            self.found.update(ids)
+
+    def record(self, key: str, result: str) -> None:
+        """只有岗位得到明确处理结果才入账。暂停后可重新处理未完成的岗位。"""
+        with self.lock:
+            if key in self.seen:
+                return
+            self.found.add(key)
+            self.seen.add(key)
+            self.counts["scanned"] += 1
+            if result in {"sent", "matched", "review"}:
+                self.counts["matched"] += 1
+            if result in {"skipped", "review"}:
+                self.counts["skipped"] += 1
+            if result in {"sent", "review"}:
+                self.counts[result] += 1
+
+    def summary(self, reason: str) -> str:
+        title = {"target": "已达目标", "exhausted": "已遍历全部可用职位", "quota": "今日提交额度已用完"}[reason]
+        counts = self.counts
+        outcome = f"成功投递 {counts['sent']} 份" if self.plan.submit else f"匹配 {counts['matched']} 个"
+        return (f"{title}。去重后找到 {len(self.found)} 个，已检查 {counts['scanned']} 个，"
+                f"{outcome}，跳过 {counts['skipped']} 个（含待核对 {counts['review']} 个）。")
 
     def complete(self) -> bool:
         return self.counts["sent" if self.plan.submit else "matched"] >= self.plan.target
@@ -58,7 +87,7 @@ class Task:
             if self.state == "paused":
                 self.state = "stopped"
                 self.note("任务已停止")
-            elif self.state in ("running", "waiting"):
+            elif self.state == "running":
                 self.state = "stopping"
                 self.note("停止接收新岗位，等待当前操作返回")
 
@@ -73,23 +102,18 @@ class Task:
     def run(self) -> None:
         end, message = "stopped", "任务已停止"
         try:
-            while not self.complete():
-                self.check()
-                mode = "无头" if self.plan.headless else "有头"
-                self.note(f"正在启动专用 Chrome（{mode}模式）")
-                self.cycle(self)
-                if self.complete():
-                    break
-                with self.lock:
-                    self.check()
-                    self.state = "waiting"
-                    self.note(f"本轮检索结束，{self.interval // 60} 分钟后查找新职位")
-                if self.cancel.wait(self.interval):
-                    raise Stopped()
-                with self.lock:
-                    self.check()
-                    self.state = "running"
-            end, message = "done", "目标已达成，已停止检索和提交"
+            self.check()
+            mode = "无头" if self.plan.headless else "有头"
+            self.note(f"正在启动专用 Chrome（{mode}模式）")
+            # 一个启动指令只运行一轮。正常返回表示达标或所有关键词已处理完毕。
+            self.cycle(self)
+            self.check()
+            end = "done"
+            self.finish_reason = "target" if self.complete() else "exhausted"
+            message = self.summary(self.finish_reason)
+        except QuotaReached:
+            end, self.finish_reason = "done", "quota"
+            message = self.summary(self.finish_reason)
         except Stopped:
             pass
         except Pause as exc:
@@ -107,10 +131,9 @@ class Task:
 
 
 class Engine:
-    def __init__(self, cycle: Callable[[Task], None], interval: int = 1800) -> None:
+    def __init__(self, cycle: Callable[[Task], None]) -> None:
         self.lock = RLock()
         self.cycle = cycle
-        self.interval = interval
         self.task: Task | None = None
         self.closing = False
 
@@ -125,7 +148,7 @@ class Engine:
             if action == "start":
                 if self.status()["state"] not in {"idle", "stopped", "done"}:
                     raise ValueError("已有任务，请先停止再切换")
-                self.task = Task(Plan.parse(data), self.cycle, self.interval)
+                self.task = Task(Plan.parse(data), self.cycle)
                 self.task.thread.start()
                 return
             if data.get("id") != (self.task.id if self.task else None):

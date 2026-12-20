@@ -1,8 +1,8 @@
 "use strict";
 const $ = id => document.getElementById(id);
 const names = {jobsdb:"JobsDB", linkedin:"LinkedIn"};
-const states = {idle:"待启动", running:"运行中", waiting:"等待新职位", paused:"已暂停",
-                stopping:"停止中", stopped:"已停止", done:"已达标"};
+const states = {idle:"待启动", running:"运行中", paused:"已暂停",
+                stopping:"停止中", stopped:"已停止", done:"已结束"};
 let config, site = "jobsdb", last = {}, busy = false, closed = false, promptAction;
 const drafts = {
   jobsdb:{keywords:["AI engineering","software engineering"], hours:336, target:30, model:"deepseek", headless:false},
@@ -30,10 +30,10 @@ function caption(){
   if(last.state==="idle") $("goal").textContent = "/ "+$("target").value;
 }
 function render(s) {
-  const active = ["running","waiting","paused","stopping"].includes(s.state);
+  const active = ["running","paused","stopping"].includes(s.state);
   const plan = s.plan;
   if(active && s.id!==last.id) loadPlan(plan.platform, plan);
-  if(!active && last.id && last.state!==s.state) { $("submit").checked=false; caption(); }
+  if(!active && plan && (last.id!==s.id || last.state!==s.state)) $("submit").checked=false;
   document.body.classList.toggle("active",active);
   $("settings").disabled = active;
   $("start").disabled = active;
@@ -42,8 +42,16 @@ function render(s) {
   $("stop").hidden = !active;
   $("stop").disabled = s.state==="stopping";
   $("resume").hidden = s.state!=="paused";
-  $("badge").textContent = states[s.state];
+  const finished = {target:"已达标", exhausted:"职位已查完", quota:"今日额度已用完"};
+  $("badge").textContent = finished[s.finish_reason] || states[s.state];
+  $("result").hidden = s.state!=="done";
+  $("result").textContent = s.state==="done" ? s.events[0].text : "";
   $("badge").dataset.state=s.state;
+  if(!plan && last.plan) {
+    // 服务重启时，清除上一轮的统计和真实投递开关。
+    location.reload();
+    return;
+  }
   if(plan) {
     $("title").textContent=names[plan.platform]+(plan.submit?" · 真实投递":" · 仅筛选");
     $("current").textContent = s.keyword || "准备中";
@@ -53,7 +61,7 @@ function render(s) {
     $("unit").textContent = plan.submit?"已提交":"已匹配";
     $("goal").textContent = "/ "+plan.target;
     $("arc").setAttribute("stroke-dasharray",100*count/plan.target+" 100");
-    for(const key of ["scanned","matched","review"]) $(key).textContent = s[key];
+    for(const key of ["found","scanned","matched","skipped","review"]) $(key).textContent = s[key];
   }
   if(!last.state || JSON.stringify(last.events)!==JSON.stringify(s.events)){
     const rows=(s.events||[{text:"启动后，这里会显示检索、筛选和提交结果。"}]).map(e=>{

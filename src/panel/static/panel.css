@@ -45,6 +45,8 @@ textarea{resize:vertical;line-height:1.7}
 .right{display:flex;flex-direction:column;gap:20px;min-width:0}
 .progress{background:linear-gradient(117deg,#153238,#113f3b);color:#fff;border:0}
 #badge{border-radius:20px;color:#bcf6cd;background:#ffffff12;padding:4px 13px}
+#result{margin-top:14px;font-size:13px;color:#bcf6cd;line-height:1.8}
+@media(max-width:520px){.stats div b{display:block;margin:0}}
 #badge[data-state=paused]{background:#ffdc9d;color:#674409}
 .overview{margin:24px 0;gap:32px}
 .gauge{position:relative;width:132px;flex:none;text-align:center}

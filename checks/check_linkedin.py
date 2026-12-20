@@ -70,6 +70,7 @@ class LinkedInTests(unittest.TestCase):
             dialog, button, finish = Mock(), Mock(), Mock()
             dialog.find_elements.return_value = []
             button.text = "Review"
+            finish.text = "Submit application"
             dialog.text = package.resume.name
             field = Mock()
             def attach(path: str) -> None:
@@ -79,7 +80,7 @@ class LinkedInTests(unittest.TestCase):
                     dialog.text = Path(path).name
             field.send_keys.side_effect = attach
             with patch("src.linkedin.review.scraper") as dom:
-                dom.easy_apply_button.return_value = Mock()
+                dom.easy_apply_button.return_value = Mock(text="Easy Apply")
                 dom.dialog_step.side_effect = [(dialog, "Review", button), (dialog, "Submit application", finish)]
                 dom.step_key.side_effect = lambda dialog, label: (label,)
                 dom.changed_step.return_value = True

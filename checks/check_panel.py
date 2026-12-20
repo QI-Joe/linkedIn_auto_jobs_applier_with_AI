@@ -4,13 +4,13 @@ from http.client import HTTPConnection
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Event, Thread
 import unittest
 from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, urlsplit
 
 from src.panel import pipeline
-from src.panel.browser import inspect_page
+from src.panel.browser import Listing, inspect_page, last_page
 from src.panel.config import Plan
 from src.panel.runner import Engine, Pause, Stopped, Task
 from src.panel.search import address, expiry
@@ -94,9 +94,16 @@ class PanelTests(unittest.TestCase):
         self.assertEqual(engine.status()["state"], "stopped")
         self.assertEqual(engine.cycle.call_count, 2)
 
-    def test_wait_interrupt(self) -> None:
-        engine = Engine(lambda task: None)
+    def test_stop_while_running(self) -> None:
+        started = Event()
+
+        def busy(task: Task) -> None:
+            started.set()
+            task.cancel.wait(2)
+
+        engine = Engine(busy)
         engine.command("start", PLAN)
+        self.assertTrue(started.wait(2))
         engine.command("stop", engine.status())
         engine.task.thread.join(2)
         self.assertEqual(engine.status()["state"], "stopped")
@@ -107,9 +114,9 @@ class PanelTests(unittest.TestCase):
                 patch.object(pipeline.browser, "listing") as listing, \
                 patch.object(pipeline.browser, "detail", side_effect=lambda d, t, p, card: card), \
                 patch("src.panel.apply.send") as send:
-            listing.side_effect = [[job("1")], [], [job("1"), job("2"), job("3")]]
+            listing.side_effect = [Listing([job("1")]), Listing([]), Listing([job("1"), job("2"), job("3")])]
             send.return_value = "SUCCESS"
-            task = Task(Plan.parse(PLAN), pipeline.cycle, 1800)
+            task = Task(Plan.parse(PLAN), pipeline.cycle)
             pipeline.cycle(task)
             launch.assert_called_once_with(headless=False)
             self.assertTrue(task.complete())
@@ -121,11 +128,11 @@ class PanelTests(unittest.TestCase):
         with TemporaryDirectory() as tmp, patch.object(pipeline.browser, "detail", return_value=job("1")), \
                 patch("src.panel.apply.send") as send:
             db = JobHistory(Path(tmp) / "test.db")
-            task = Task(Plan.parse(dict(PLAN, submit=False)), pipeline.cycle, 60)
+            task = Task(Plan.parse(dict(PLAN, submit=False)), pipeline.cycle)
             pipeline.process(task, MagicMock(), db, MagicMock(), 1, job("1"), datetime.now(timezone.utc))
             send.assert_not_called()
             self.assertEqual(task.counts["matched"], 1)
-            task = Task(Plan.parse(PLAN), pipeline.cycle, 60)
+            task = Task(Plan.parse(PLAN), pipeline.cycle)
             screen = MagicMock()
             screen.accepts.side_effect = lambda j: task.stop()
             with self.assertRaises(Stopped):
@@ -158,10 +165,109 @@ class PanelTests(unittest.TestCase):
             db = JobHistory(Path(tmp) / "test.db")
             db.save([job("1")], "browser-detail")
             self.assertTrue(db.reserve("jobsdb", "1", 50))
-            task = Task(Plan.parse(PLAN), pipeline.cycle, 60)
+            task = Task(Plan.parse(PLAN), pipeline.cycle)
             pipeline.process(task, MagicMock(), db, MagicMock(), 1, job("1"), datetime.now(timezone.utc))
             detail.assert_not_called()
             self.assertEqual(task.counts["sent"], 0)
+
+    def run_pages(self, plan: dict, pages: list[Listing], outcomes: list[str]) -> dict:
+        with TemporaryDirectory() as tmp, patch.object(pipeline, "DEFAULT_HISTORY", Path(tmp) / "test.db"), \
+                patch.object(pipeline, "Screen"), patch.object(pipeline.browser, "open_browser") as launch, \
+                patch.object(pipeline.browser, "listing", side_effect=pages) as listing, \
+                patch.object(pipeline.browser, "inspect_page"), \
+                patch.object(pipeline.browser, "detail", side_effect=lambda d, t, p, card: card), \
+                patch("src.panel.apply.send", side_effect=outcomes) as send:
+            engine = Engine(pipeline.cycle)
+            engine.command("start", plan)
+            engine.task.thread.join(4)
+            state = engine.status()
+            self.assertFalse(engine.task.thread.is_alive())
+            self.assertEqual(state["state"], "done", state["events"][0])
+            launch.assert_called_once()
+            launch.return_value.__exit__.assert_called_once()
+            self.assertEqual(listing.call_count, len(pages))
+            self.assertEqual(send.call_count, len(outcomes))
+            return state
+
+    def test_exhausted_under_target_both_sites(self) -> None:
+        for site in ("jobsdb", "linkedin"):
+            with self.subTest(site=site):
+                cards = [job(str(i)) for i in range(18)]
+                for i, card in enumerate(cards):
+                    card.date_posted = "8 minutes ago"
+                    if site == "linkedin":
+                        card.platform = site
+                        card.link = f"https://www.linkedin.com/jobs/view/{i}/"
+                        card.apply_method = "Easy Apply"
+                    if i < 10:
+                        card.apply_method = "External"
+                    elif i < 15:
+                        card.apply_method = "Applied"
+                # 首词全不可投，第二词首页重复，后面还有三个新岗位。
+                pages = [Listing(cards[:15]), Listing(cards[:15]), Listing(cards[:8]),
+                         Listing(cards[14:], last=True)]
+                plan = dict(PLAN, platform=site, hours=1 if site == "linkedin" else 336, target=20)
+                result = self.run_pages(plan, pages, ["SUCCESS", "QUESTIONS", "SUCCESS"])
+                self.assertEqual(result["finish_reason"], "exhausted")
+                self.assertEqual((result["found"], result["scanned"]), (18, 18))
+                self.assertEqual((result["sent"], result["skipped"], result["review"]), (2, 16, 1))
+                self.assertIn("成功投递 2 份，跳过 16 个", result["events"][0]["text"])
+
+    def test_more_than_five_pages_and_preview(self) -> None:
+        pages = [Listing([job(str(n))]) for n in range(7)] + [Listing([])]
+        state = self.run_pages(dict(PLAN, keywords=["one"], target=20, submit=False), pages, [])
+        self.assertEqual((state["matched"], state["sent"], state["skipped"]), (7, 0, 0))
+        self.assertEqual(state["finish_reason"], "exhausted")
+
+    def test_empty_or_all_skipped(self) -> None:
+        empty = self.run_pages(PLAN, [Listing([]), Listing([])], [])
+        self.assertEqual((empty["found"], empty["skipped"], empty["sent"]), (0, 0, 0))
+        old = job("12")
+        old.apply_method = "Applied"
+        expired = job("13")
+        expired.date_posted = "20 days ago"
+        state = self.run_pages(PLAN, [Listing([old], True), Listing([old, expired], True)], [])
+        self.assertEqual((state["finish_reason"], state["skipped"]), ("exhausted", 2))
+
+    def test_target_does_not_skip_unvisited_cards(self) -> None:
+        state = self.run_pages(dict(PLAN, target=1), [Listing([job("1"), job("2")])], ["SUCCESS"])
+        self.assertEqual((state["finish_reason"], state["scanned"], state["found"]), ("target", 1, 2))
+        self.assertEqual(state["skipped"], 0)
+
+    def test_pagination_markers(self) -> None:
+        self.assertFalse(last_page('<a rel="next" href="?page=2">Next</a>'))
+        self.assertTrue(last_page('<nav><a>1</a><span aria-current="page">2</span></nav>'))
+        self.assertTrue(last_page('<button aria-label="Next page" aria-disabled="true">→</button>'))
+        self.assertFalse(last_page('<div>Unrecognized layout</div>'))
+
+    def test_quota_finishes_without_opening_browser(self) -> None:
+        with patch.object(pipeline, "JobHistory") as db, patch.object(pipeline.browser, "open_browser") as launch:
+            db.return_value.remaining.return_value = 0
+            task = Task(Plan.parse(PLAN), pipeline.cycle)
+            task.run()
+            self.assertEqual((task.state, task.finish_reason), ("done", "quota"))
+            launch.assert_not_called()
+
+    def test_list_waits_for_stable_cards(self) -> None:
+        task = Task(Plan.parse(PLAN), pipeline.cycle)
+        task.keyword = "AI engineering"
+        driver = MagicMock(page_source='<nav><button disabled aria-label="Next">Next</button></nav>')
+        pages = [[job("1")], [job("1"), job("2")], [job("1"), job("2")]]
+        with patch.object(pipeline.browser, "inspect_page", return_value="jobs"), \
+                patch.object(pipeline.browser, "parse_listing", side_effect=pages):
+            page = pipeline.browser.listing(driver, task, 1)
+        self.assertTrue(page.last)
+        self.assertEqual(len(page.cards), 2)
+        driver.get.assert_called_once()
+
+    def test_wait_for_original_button_without_click(self) -> None:
+        from src.utils.ui_ready import action_ready
+        button = MagicMock(text="Continue")
+        button.is_enabled.side_effect = [False, True]
+        self.assertTrue(action_ready(MagicMock(), button, "Continue"))
+        button.text = "Submit application"
+        self.assertFalse(action_ready(MagicMock(), button, "Continue"))
+        button.click.assert_not_called()
 
     def test_api_guards(self) -> None:
         with Server(Engine(MagicMock(side_effect=Pause("blocked"))), 0) as server:

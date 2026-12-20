@@ -7,6 +7,8 @@ from selenium.webdriver.remote.webdriver import WebDriver
 from selenium.webdriver.remote.webelement import WebElement
 from selenium.webdriver.support.ui import WebDriverWait
 
+from src.utils.ui_ready import action_ready
+
 
 def read_detail_fields(sidebar: WebElement) -> dict[str, str]:
     """读取侧栏或独立详情页中的可见摘要；站点未披露的字段返回空串。"""
@@ -97,8 +99,8 @@ def checked_continue(driver: WebDriver, job_id: str, expected: str) -> None:
         # 地址先变化，旧页面的 Continue 可能还没卸载。等到资料区真正渲染。
         WebDriverWait(driver, 40).until(lambda d: d.find_elements(By.CSS_SELECTOR, '[data-automation="add-role"]'))
     buttons = driver.find_elements(By.CSS_SELECTOR, 'button[data-testid="continue-button"]')
-    active = [b for b in buttons if b.is_displayed() and b.is_enabled()]
-    if len(active) != 1 or active[0].text.replace("\u2060", "").strip() != "Continue":
+    active = [b for b in buttons if b.is_displayed()]
+    if len(active) != 1 or not action_ready(driver, active[0], "Continue"):
         raise ValueError("没有唯一可用的 Continue 按钮")
     if step(driver, job_id) != expected:
         raise ValueError("页面已改变")
