@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>投递工作台</title>
+<link rel="stylesheet" href="/panel.css">
+<script src="/panel.js" defer></script>
+</head>
+<body>
+<header><div class="bar">
+  <span class="brand"><svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#106b5a"/><path d="M6 16 29 7l-8 22-5-9-10-4Z" fill="#bcf5c9"/><path d="m16 20 13-13-9 16" fill="#fff"/></svg>投递工作台</span>
+  <span id="connection">正在连接</span><button class="subtle" id="shutdown">关闭服务</button>
+</div></header>
+<main>
+  <div class="intro"><h1>自动投递</h1><span>香港 · 仅使用站内缓存简历</span></div>
+  <div class="grid">
+    <section class="settings card">
+      <h2>任务设置</h2>
+      <form id="form">
+        <fieldset id="settings">
+          <div class="tabs">
+            <button type="button" data-site="jobsdb" aria-pressed="true"><i class="j">J</i>JobsDB</button>
+            <button type="button" data-site="linkedin" aria-pressed="false"><i class="l">in</i>LinkedIn</button>
+          </div>
+          <label for="keywords">关键词队列 <span>每行一个，按顺序搜索</span></label>
+          <textarea id="keywords" rows="3" required spellcheck="false">AI engineering
+software engineering</textarea>
+          <p id="tip"></p>
+          <div class="row">
+            <label>发布时间<select id="hours"></select></label>
+            <label>目标数量<input id="target" type="number" min="1" max="50" value="30" required></label>
+          </div>
+          <label>筛选模型<select id="model"></select></label>
+          <label class="switch"><input type="checkbox" id="submit"><b>真实投递</b><span>关闭时只筛选</span></label>
+          <button class="primary" id="start" disabled>开始筛选</button>
+        </fieldset>
+      </form>
+      <p class="hint" id="hint">两个平台共用一个浏览器配置，同一时间运行一项任务。</p>
+    </section>
+    <div class="right">
+      <section class="progress">
+        <div class="heading"><h2 id="title">当前任务</h2><span id="badge">待启动</span></div>
+        <div class="overview">
+          <div class="gauge">
+            <svg viewBox="0 0 116 116" aria-hidden="true"><circle cx="58" cy="58" r="52"/><circle id="arc" cx="58" cy="58" r="52" pathLength="100" stroke-dasharray="0 100"/></svg>
+            <div><strong id="number">0</strong><span id="goal">/ 30</span><small id="unit">已提交</small></div>
+          </div>
+          <div class="details"><small>当前关键词</small><h3 id="current">等待任务启动</h3><div id="summary"></div></div>
+        </div>
+        <div class="stats"><div>已检查 <b id="scanned">0</b></div><div>匹配 <b id="matched">0</b></div><div>待核对 <b id="review">0</b></div></div>
+        <div class="controls"><button id="resume" hidden>恢复任务</button><button id="stop" hidden>停止任务</button></div>
+      </section>
+      <section class="card activity">
+        <div class="heading"><h2>运行记录</h2><span>最新在前</span></div>
+        <ol id="events" aria-live="polite"></ol>
+      </section>
+    </div>
+  </div>
+  <footer>仅本机访问　·　关闭标签页不影响任务　·　每 30 分钟复查新职位，达标即停　·　两个平台每日共用 50 次提交额度</footer>
+</main>
+<dialog id="confirm"><h2 id="question"></h2><p id="explain"></p>
+<div><button id="cancel">取消</button><button class="primary" id="accept">确认</button></div></dialog>
+<p id="error" role="alert" hidden></p>
+</body></html>

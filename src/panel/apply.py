@@ -1,0 +1,93 @@
+"""只使用缓存简历。两个站点的提交前均再次检查停止信号和职位时效。"""
+from collections.abc import Callable
+import json
+from pathlib import Path
+
+from lxml import html
+from selenium.webdriver.common.by import By
+from selenium.webdriver.remote.webdriver import WebDriver
+from selenium.webdriver.support.ui import WebDriverWait
+
+from src.jobsdb.draft import check_profile, fill_confirmed, open_draft
+from src.jobsdb.jobsdb_easy_applier import JobsDBEasyApplier
+from src.jobsdb.preparation import fill_questions
+from src.jobsdb.scraper import checked_continue, step
+from src.linkedin.questions import load_answers
+from src.linkedin.review import Package, review
+from src.panel.config import DAILY_LIMIT
+from src.panel.documents import render_letter
+from src.panel.runner import Pause
+from src.preparation.history import JobHistory
+from src.preparation.materials import check_resume, digest
+from src.utils.job import Job
+from src.utils.strings import DOCUMENT_STYLE
+
+
+def jobsdb(driver: WebDriver, db: JobHistory, job: Job, guard: Callable[[], None]) -> str:
+    key = job.get_platform_data("job_id")
+    bot = JobsDBEasyApplier(driver, None, [], None, None, db.path)
+    bot.daily_limit = DAILY_LIMIT
+    bot.cache_only = True
+    bot._listing_url = job.link
+    op = bot.cover_letter_operator
+    render_letter(driver, op, job)
+    guard()
+    open_draft(bot, job)
+    guard()
+    bot.document_page_control()
+    wait = WebDriverWait(driver, 25)
+    stage = wait.until(lambda d: step(d, key))
+    guard()
+    if stage.startswith("/role-requirement"):
+        path = Path("env/panel_answers.json")
+        if not path.exists():
+            return "QUESTIONS"
+        answers = json.loads(path.read_text(encoding="utf-8-sig"))
+        form = wait.until(lambda d: d.find_element(By.TAG_NAME, "form"))
+        questions = fill_questions(html.fromstring(form.get_attribute("outerHTML")), {})
+        if not questions or not all(q["question"] in answers for q in questions):
+            return "QUESTIONS"
+        fill_confirmed(driver, key, stage, form, questions, answers)
+        checked_continue(driver, key, stage)
+    guard()
+    check_profile(driver, key, Path(op.get_resume_path()), op.pdf)
+    body = " ".join(driver.find_element(By.TAG_NAME, "body").text.split())
+    buttons = driver.find_elements(By.CSS_SELECTOR, 'button[data-testid="review-submit-application"]')
+    if job.title not in body or job.company not in body or len(buttons) != 1:
+        return "NEEDS_REVIEW"
+    button = buttons[0]
+    if not button.is_enabled() or not button.is_displayed() or button.text.replace("\u2060", "").strip().casefold() != "submit application":
+        return "NEEDS_REVIEW"
+    bot.allow_submit = True
+    return bot.submit_review(button, before_submit=guard)
+
+
+def linkedin(driver: WebDriver, db: JobHistory, job: Job, guard: Callable[[], None]) -> str:
+    resume = Path("document_folder") / (DOCUMENT_STYLE["B"][0] + ".pdf")
+    check_resume(resume)
+    package = Package(job, resume, digest(resume))
+    key = job.get_platform_data("job_id")
+    path = Path("env/linkedin") / f"{key}.json"
+    answers = load_answers(path if path.exists() else None, key)
+    guard()
+    return review(driver, db, package, True, DAILY_LIMIT, cache_only=True, answers=answers, before_submit=guard)
+
+
+def send(driver: WebDriver, db: JobHistory, job: Job, guard: Callable[[], None]) -> str:
+    home = driver.current_window_handle
+    try:
+        guard()
+        submit = jobsdb if job.platform == "jobsdb" else linkedin
+        result = submit(driver, db, job, guard)
+    except Exception:
+        # 点击后驱动可能中断。占位记录优先于其他错误，避免重复投递。
+        current = db.get(job.platform, job.get_platform_data("job_id"))
+        if current and current.apply_method == "UnknownSubmission":
+            raise Pause(f"职位 {job.get_platform_data('job_id')} 提交结果未知，已锁定，请先核对回执") from None
+        raise
+    if result == "UNKNOWN":
+        raise Pause(f"职位 {job.get_platform_data('job_id')} 提交结果未知，已锁定，请先核对回执")
+    if driver.current_window_handle != home:
+        driver.close()
+        driver.switch_to.window(home)
+    return result

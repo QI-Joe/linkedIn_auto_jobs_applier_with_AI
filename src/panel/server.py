@@ -1,0 +1,102 @@
+"""面板只绑定本机 IPv4，拒绝其他站点发起的任务指令。"""
+import argparse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+from threading import Thread
+
+from src.panel.config import HOURS, MODELS
+from src.panel.runner import Engine, Task
+
+STATIC = Path(__file__).parent / "static"
+FILES = {"/": ("index.html", "text/html"), "/panel.css": ("panel.css", "text/css"),
+         "/panel.js": ("panel.js", "text/javascript")}
+
+
+class Server(ThreadingHTTPServer):
+    def __init__(self, engine: Engine, port: int) -> None:
+        self.engine = engine
+        super().__init__(("127.0.0.1", port), Handler)
+
+
+class Handler(BaseHTTPRequestHandler):
+    server: Server
+
+    def log_message(self, format: str, *args: object) -> None:
+        pass
+
+    def reply(self, data: bytes, mime: str, status: int = 200) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", mime + "; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def output(self, payload: dict, status: int = 200) -> None:
+        self.reply(json.dumps(payload, ensure_ascii=False).encode(), "application/json", status)
+
+    def valid_host(self) -> bool:
+        host = f"127.0.0.1:{self.server.server_port}"
+        return self.headers.get("Host") == host and self.headers.get("Origin", "http://" + host) == "http://" + host
+
+    def do_GET(self) -> None:
+        if not self.valid_host():
+            self.output({}, 403)
+        elif self.path == "/favicon.ico":
+            self.reply(b"", "image/x-icon", 204)
+        elif self.path in FILES:
+            name, mime = FILES[self.path]
+            self.reply((STATIC / name).read_bytes(), mime)
+        elif self.path == "/api/config":
+            self.output(dict(hours=HOURS, models={k: m[2] for k, m in MODELS.items()}))
+        elif self.path == "/api/status":
+            self.output(self.server.engine.status())
+        else:
+            self.output({}, 404)
+
+    def do_POST(self) -> None:
+        if (not self.valid_host() or self.headers.get("X-Panel") != "local"
+                or self.headers.get_content_type() != "application/json"):
+            self.output({}, 403)
+            return
+        if self.path not in ("/api/start", "/api/stop", "/api/resume", "/api/shutdown"):
+            self.output({}, 404)
+            return
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if not 0 < size <= 8192:
+                raise ValueError("请求大小无效")
+            data = json.loads(self.rfile.read(size))
+            if not isinstance(data, dict):
+                raise ValueError("需要 JSON 对象")
+            self.server.engine.command(self.path.rsplit("/", 1)[1], data)
+        except (ValueError, RecursionError) as exc:
+            self.output({"error": str(exc) if type(exc) is ValueError else "请求格式不正确"}, 400)
+            return
+        if self.path == "/api/shutdown":
+            Thread(target=self.server.shutdown).start()
+        self.output(self.server.engine.status())
+
+
+def execute(task: Task) -> None:
+    from src.panel.pipeline import cycle
+    cycle(task)
+
+
+def serve(args: list[str]) -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=8765)
+    engine = Engine(execute)
+    with Server(engine, parser.parse_args(args).port) as server:
+        print(f"投递工作台 http://127.0.0.1:{server.server_port}/", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            if engine.task:
+                engine.task.stop()
+                engine.task.thread.join()

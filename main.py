@@ -1,8 +1,12 @@
-"""默认只准备材料。仅显式 --platform 入口加载真实浏览器和旧版模型依赖。"""
+"""默认只准备材料。面板收到启动指令或使用 --platform 时才加载浏览器。"""
 import sys
 
 
 def main() -> int:
+    if sys.argv[1:2] == ["panel"]:
+        from src.panel.server import serve
+        serve(sys.argv[2:])
+        return 0
     if sys.argv[1:2] == ["plan"]:
         from src.daily_plan import plan
         plan(args=sys.argv[2:], prog_name="main.py plan")

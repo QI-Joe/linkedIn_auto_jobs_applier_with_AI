@@ -47,14 +47,19 @@ def scroll_slow(driver, scrollable_element, start=0, end=3600, step=100, reverse
     except Exception as e:
         print(f"Exception occurred: {e}")
 
-def chromeBrowserOptions():
+def chromeBrowserOptions(*, headless: bool = False) -> webdriver.ChromeOptions:
     ensure_chrome_profile()
     options = webdriver.ChromeOptions()
-    options.add_argument("--start-maximized")  # Avvia il browser a schermo intero
+    if headless:
+        options.add_argument("--headless=new")
+        options.add_argument("--disable-notifications")
+        options.add_argument("--disable-background-networking")
+    else:
+        options.add_argument("--start-maximized")
     options.add_argument("--disable-dev-shm-usage")  # Utilizza una directory temporanea per la memoria condivisa
     options.add_argument("--disable-extensions")  # Disabilita le estensioni del browser
     options.add_argument("--disable-gpu")  # Disabilita l'accelerazione GPU
-    options.add_argument("window-size=1200x800")  # Imposta la dimensione della finestra del browser
+    options.add_argument("--window-size=1480,1100" if headless else "window-size=1200x800")
     options.add_argument("--disable-background-timer-throttling")  # Disabilita il throttling dei timer in background
     options.add_argument("--disable-backgrounding-occluded-windows")  # Disabilita la sospensione delle finestre occluse
     options.add_argument("--disable-translate")  # Disabilita il traduttore automatico

@@ -1,0 +1,43 @@
+"""面板和执行器共用的参数白名单。"""
+from dataclasses import dataclass
+
+HOURS = {"jobsdb": (24, 72, 168, 336, 744), "linkedin": (1, 24, 168, 336, 720)}
+MODELS = {
+    "deepseek": ("deepseek", "deepseek-flash", "DeepSeek Flash · 官方"),
+    "router": ("openrouter", "deepseek/deepseek-v4-flash-0731", "DeepSeek V4 Flash 0731 · OpenRouter"),
+    "qwen4": ("openrouter", "qwen/qwen4-35b-a3b", "Qwen4 35B · OpenRouter"),
+    "qwen": ("openrouter", "qwen/qwen3.7-flash", "Qwen 3.7 Flash · OpenRouter"),
+    "grok": ("xai", "grok-3-mini", "Grok 3 Mini · xAI"),
+}
+DAILY_LIMIT = 50
+
+
+@dataclass(frozen=True)
+class Plan:
+    platform: str
+    keywords: tuple[str, ...]
+    hours: int
+    target: int
+    model: str
+    submit: bool
+
+    @classmethod
+    def parse(cls, data: dict) -> "Plan":
+        site, hours = data.get("platform"), data.get("hours")
+        model, target = data.get("model", "deepseek"), data.get("target")
+        words, submit = data.get("keywords"), data.get("submit", False)
+        if not isinstance(site, str) or site not in HOURS or type(hours) is not int or hours not in HOURS[site]:
+            raise ValueError("请选择平台支持的时间范围")
+        if not isinstance(model, str) or model not in MODELS or type(submit) is not bool:
+            raise ValueError("模型或提交模式无效")
+        if type(target) is not int or not 1 <= target <= DAILY_LIMIT:
+            raise ValueError("目标必须为 1 到 50 的整数")
+        if not isinstance(words, list) or not 1 <= len(words) <= 10:
+            raise ValueError("请提供 1 到 10 行关键词")
+        queue = []
+        for word in words:
+            if not isinstance(word, str) or not word.isprintable() or not 1 <= len(word.strip()) <= 160:
+                raise ValueError("每个关键词需要 1 到 160 个可见字符")
+            if word.strip() not in queue:
+                queue.append(word.strip())
+        return cls(site, tuple(queue), hours, target, model, submit)

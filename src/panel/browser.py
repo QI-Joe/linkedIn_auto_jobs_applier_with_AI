@@ -1,0 +1,105 @@
+"""面板只用独立配置的无头 Chrome。拒绝访问、登录失效或结构变化时停止轮询。"""
+import subprocess
+from urllib.parse import parse_qs, urlsplit
+
+from lxml import html
+from selenium import webdriver
+from selenium.common.exceptions import TimeoutException
+from selenium.webdriver.remote.webdriver import WebDriver
+from selenium.webdriver.support.ui import WebDriverWait
+
+from inspect_job_snapshot import parse_listing
+from src.jobsdb.preparation import parse_detail
+from src.jobsdb.scraper import already_applied, detail_panel
+from src.panel.runner import Pause, Task
+from src.panel.search import address
+from src.utils.job import Job
+
+
+def headless() -> WebDriver:
+    from src.live_cli import _resolve_chrome_service, chromeBrowserOptions
+    options = chromeBrowserOptions(headless=True)
+    if "--headless=new" not in options.arguments:
+        raise Pause("未启用无头模式，拒绝启动")
+    service = _resolve_chrome_service()
+    # Windows 的 chromedriver 是控制台程序，独立后台启动时也不允许弹出命令窗口。
+    service.creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    return webdriver.Chrome(service=service, options=options)
+
+
+def inspect_page(driver: WebDriver, site: str) -> str:
+    page = urlsplit(driver.current_url)
+    host = "hk.jobsdb.com" if site == "jobsdb" else "www.linkedin.com"
+    text = driver.execute_script("return document.body?.innerText.slice(0,1500) || ''")
+    banner = (driver.title + " " + text).casefold()
+    if any(s in banner for s in ("you have been blocked", "attention required!", "just a moment...",
+                                 "verify you are human", "security verification", "access denied",
+                                 "you are unable to access", "captcha", "安全验证")):
+        reason = "Cloudflare" if "cloudflare" in banner else "平台验证"
+        raise Pause(f"{host} 拦截访问（{reason}），已暂停自动重试。请检查站点访问权限。")
+    if any(p in page.path for p in ("/login", "/authwall", "/checkpoint", "/sign-in", "/signin")):
+        raise Pause("专用浏览器登录失效或需要验证，请检查账号后再恢复")
+    if (page.scheme, page.netloc) != ("https", host):
+        raise Pause("已离开目标平台，请检查登录状态")
+    return text.casefold()
+
+
+def listing(driver: WebDriver, task: Task, page: int) -> list[Job]:
+    site = task.plan.platform
+    driver.get(address(task.plan, task.keyword, page))
+
+    def ready(browser: WebDriver) -> tuple[list[Job]] | None:
+        task.check()
+        text = inspect_page(browser, site)
+        if any(s in text for s in ("no matching jobs", "no results found", "no jobs found", "未找到符合")):
+            return ([],)
+        try:
+            cards = parse_listing(browser.current_url, browser.page_source)
+        except ValueError:
+            return None
+        if site == "linkedin" and any(j.get_platform_data("listing_layout") == "public" for j in cards):
+            raise Pause("LinkedIn 返回访客页面，需要核对专用配置的登录状态")
+        return (cards,)
+
+    try:
+        return WebDriverWait(driver, 16).until(ready)[0]
+    except TimeoutException:
+        raise Pause("无法识别职位列表，请核对登录和页面结构") from None
+
+
+def detail(driver: WebDriver, task: Task, page: int, card: Job) -> Job | None:
+    key = card.get_platform_data("job_id")
+    url = card.link if card.platform == "jobsdb" else address(task.plan, task.keyword, page, key)
+    driver.get(url)
+
+    def ready(browser: WebDriver) -> Job | None:
+        task.check()
+        inspect_page(browser, card.platform)
+        current = urlsplit(browser.current_url)
+        try:
+            if card.platform == "jobsdb":
+                if current.path.rstrip("/") != "/job/" + key:
+                    return None
+                node = detail_panel(browser)
+                if not node:
+                    return None
+                job = parse_detail(html.fragment_fromstring(browser.page_source, create_parent="div"), key)
+                if already_applied(node):
+                    job.apply_method = "Applied"
+            else:
+                if parse_qs(current.query).get("currentJobId") != [key]:
+                    return None
+                jobs = parse_listing(browser.current_url, browser.page_source)
+                job = next((j for j in jobs if j.get_platform_data("job_id") == key), None)
+        except ValueError:
+            return None
+        if not job or not job.description or not job.company or not job.title:
+            return None
+        if (card.title and job.title != card.title) or (card.company and job.company != card.company):
+            return None
+        return job
+
+    try:
+        return WebDriverWait(driver, 12).until(ready)
+    except TimeoutException:
+        return None

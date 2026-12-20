@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from docx import Document
+from src.jobsdb.letter import base_letter
 from lxml import html
 from pypdf import PdfReader
 from selenium.common.exceptions import WebDriverException
@@ -15,7 +15,7 @@ from selenium.webdriver.support.ui import WebDriverWait
 
 from checks.jobsdb_draft import answer_form, check_profile, open_draft
 from src.jobsdb.fit import block_reason
-from src.jobsdb.jobsdb_easy_applier import JobsDBEasyApplier, DOCUMENT_STYLE
+from src.jobsdb.jobsdb_easy_applier import JobsDBEasyApplier
 from src.jobsdb.preparation import parse_detail
 from src.jobsdb.scraper import already_applied, detail_panel, step
 from src.live_cli import init_browser
@@ -25,26 +25,7 @@ from src.utils.job import Job
 
 
 def prepare_letter(op: CoverLetterPDF, job: Job) -> None:
-    """保留 B 版的页眉、称呼、项目经历及结尾。固定用语避免隐含行业和虚构年限。"""
-    resume, ref = DOCUMENT_STYLE["B"]
-    op.resume_path = str((Path(op.input_docx_folder) / (resume + ".pdf")).resolve())
-    doc = Document(op._resolve_cover_letter_template_path(ref))
-    paragraphs = doc.paragraphs
-    if len(paragraphs) != 9 or "JoJo Ventures" not in paragraphs[5].text or "AI-Care" not in paragraphs[4].text:
-        raise ValueError("B 套模板已变化，需复核")
-    paragraphs[2].text = (
-        "I am applying for the [[job_title]] position at [[company]]. I earned my MSc in Artificial Intelligence "
-        "and Big Data Computing at The Hong Kong Polytechnic University. My experience spans applied machine "
-        "learning research and building software that connects language models to real users.")
-    paragraphs[3].text = (
-        "At PolyU, I worked on language model fine-tuning and quantization for large-scale text analysis. "
-        "I also implemented graph neural network baselines and evaluated them on time-series data.")
-    paragraphs[4].text = "For AI-Care," + paragraphs[4].text.split("For AI-Care,", 1)[1]
-    paragraphs[6].text = (
-        "I would welcome the opportunity to bring this experience in Python, model integration and "
-        "backend development to your engineering team.")
-    paragraphs[7].text = ""
-    paragraphs[8].text = "Thank you for considering my application. I would be glad to discuss these projects in an interview."
+    doc = base_letter(op)
     root = Path(op.out_dir)
     root.mkdir(exist_ok=True, parents=True)
     folder = Path(tempfile.mkdtemp(dir=root, prefix="job-")).resolve()

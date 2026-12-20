@@ -1,5 +1,7 @@
 # V1 使用与验证入口
 
+[本机无头投递工作台](2026-12-20-panel.md) · 运行 `main.py panel` 后打开 [127.0.0.1:8765](http://127.0.0.1:8765/)。新面板首轮被 Cloudflare 拦截，新增 0 份。下方账号实测为此前手工审阅批次。
+
 [OpenRouter 低成本模型选择及实测](2026-12-20-openrouter.md) · 显式选择 `--provider openrouter` 默认使用 DeepSeek V4 Flash 0731。
 
 先看[每日启动、模型选择与配额](2026-12-20-daily-plan.md)。默认历史库为本地文件。`main.py plan` 只预览，`main.py recommend` 只做本地推荐和可选材料准备。

@@ -3,7 +3,7 @@ from pathlib import Path
 import random
 import time
 import traceback
-from typing import List, Optional, Any
+from typing import List, Optional, Any, Callable
 from selenium.common.exceptions import NoSuchElementException, TimeoutException
 from selenium.webdriver.common.by import By
 from selenium.webdriver.remote.webelement import WebElement
@@ -394,7 +394,7 @@ class JobsDBEasyApplier(BaseEasyApplier):
             if self.driver.current_window_handle == main_window and "/job/" in urlsplit(self.driver.current_url).path:
                 self.driver.get(self._listing_url)
 
-    def submit_review(self, button: WebElement) -> str:
+    def submit_review(self, button: WebElement, before_submit: Callable[[], None] | None = None) -> str:
         self._require_application_page()
         if urlsplit(self.driver.current_url).path.rstrip("/") != f"/job/{self._application_job_id}/apply/review":
             raise ValueError("尚未到达对应职位的审阅页")
@@ -403,6 +403,8 @@ class JobsDBEasyApplier(BaseEasyApplier):
         if not self.allow_submit or not attachments_visible(self.driver, resume, letter):
             return "NEEDS_REVIEW"
         job_id = self._application_job_id
+        if before_submit:
+            before_submit()
         if not self.history.reserve("jobsdb", job_id, self.daily_limit):
             return "SKIPPED"
         button.click()

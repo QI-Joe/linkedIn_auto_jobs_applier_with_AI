@@ -1,4 +1,5 @@
 """从已核对的材料包进入 LinkedIn 站内申请，遇到未知步骤交给用户。"""
+from collections.abc import Callable
 from dataclasses import dataclass
 import json
 import shutil
@@ -55,10 +56,15 @@ def require_job(url: str, job: Job) -> None:
         raise ValueError("当前页面与材料包中的 LinkedIn 职位不一致")
 
 
-def submit(driver: WebDriver, history: JobHistory, job: Job, button: WebElement, limit: int) -> str:
+def submit(driver: WebDriver, history: JobHistory, job: Job, button: WebElement, limit: int,
+           before_submit: Callable[[], None] | None = None) -> str:
     require_job(driver.current_url, job)
     job_id = job.get_platform_data("job_id")
-    if scraper.sent_notice(driver) or not history.reserve("linkedin", job_id, limit):
+    if scraper.sent_notice(driver):
+        return "SKIPPED"
+    if before_submit:
+        before_submit()
+    if not history.reserve("linkedin", job_id, limit):
         return "SKIPPED"
     try:
         button.click()
@@ -72,12 +78,12 @@ def submit(driver: WebDriver, history: JobHistory, job: Job, button: WebElement,
 
 def review(driver: WebDriver, history: JobHistory, package: Package,
            allow_submit: bool, daily_limit: int, *, cache_only: bool = False,
-           answers: dict[str, str] | None = None) -> str:
+           answers: dict[str, str] | None = None, before_submit: Callable[[], None] | None = None) -> str:
     """只前进已识别的步骤。审阅时必须回显经过验证的附件名。"""
     with TemporaryDirectory(prefix="resume-") as folder:
         staged = Path(folder) / ("Resume-" + package.checksum[:16] + package.resume.suffix)
         try:
-            return _advance(driver, history, package, allow_submit, daily_limit, staged, cache_only, answers or {})
+            return _advance(driver, history, package, allow_submit, daily_limit, staged, cache_only, answers or {}, before_submit)
         except TimeoutException:
             print("页面未显示可确认的申请步骤，请手动核实。")
             return "NEEDS_REVIEW"
@@ -85,7 +91,7 @@ def review(driver: WebDriver, history: JobHistory, package: Package,
 
 def _advance(driver: WebDriver, history: JobHistory, package: Package,
              allow_submit: bool, daily_limit: int, staged: Path, cache_only: bool,
-             answers: dict[str, str]) -> str:
+             answers: dict[str, str], before_submit: Callable[[], None] | None = None) -> str:
     job = package.job
     driver.get(job.link)
     wait = WebDriverWait(driver, 15)
@@ -108,7 +114,7 @@ def _advance(driver: WebDriver, history: JobHistory, package: Package,
             print("审阅页已核实简历文件名")
             if not allow_submit or not button.is_enabled() or scraper.needs_input(dialog):
                 return "NEEDS_REVIEW"
-            return submit(driver, history, job, button, daily_limit)
+            return submit(driver, history, job, button, daily_limit, before_submit)
         resume = scraper.resume_step(dialog)
         if not complete_step(dialog, answers, resume) or scraper.needs_input(dialog):
             print("需要核对该页问题、联系方式或选项")

@@ -93,7 +93,9 @@ def read_jobs(root: HtmlElement, selected_id: str = "") -> list[Job]:
             method = "Applied"
         elif "Easy Apply" in labels:
             method = "Easy Apply"
+        dates = card.xpath(".//time/@datetime")
         jobs[job_id] = Job(
+            date_posted=dates[0] if len(dates) == 1 and "T" in dates[0] else "",
             title=title,
             company=company,
             location=location,

@@ -1,0 +1,96 @@
+"""共享的草稿操作。只填写经过明确确认且能回读的选项。"""
+from pathlib import Path
+
+from selenium.webdriver.common.by import By
+from selenium.webdriver.remote.webdriver import WebDriver
+from selenium.webdriver.remote.webelement import WebElement
+from selenium.webdriver.support.ui import Select, WebDriverWait
+
+from src.jobsdb.jobsdb_easy_applier import JobsDBEasyApplier
+from src.jobsdb.scraper import apply_link, attachments_visible, checked_continue, detail_panel, step
+from src.utils.job import Job
+
+
+def pick_answers(questions: list[dict], answers: dict) -> list[list[str]]:
+    """完成全部校验后才开始填写，禁止猜选项或复用别的岗位的答案。"""
+    if not questions or len({q["question"] for q in questions}) != len(questions):
+        raise ValueError("题干不唯一或缺失")
+    result = []
+    for q in questions:
+        value = answers.get(q["question"])
+        labels = value if isinstance(value, list) else [value]
+        if (not q["question"] or not q["field"].startswith("questionnaire.")
+                or q["type"] not in {"select", "radio", "checkbox"} or not labels
+                or q["type"] != "checkbox" and len(labels) != 1
+                or any(not isinstance(v, str) or q["options"].count(v) != 1 for v in labels)
+                or len(set(labels)) != len(labels)):
+            raise ValueError("答案不完整或不匹配")
+        if len(labels) > 1 and any(v.casefold() in {"none of these", "none of the above"} for v in labels):
+            raise ValueError("互斥选项不能同时选中")
+        result.append(labels)
+    return result
+
+
+def fill_confirmed(driver: WebDriver, job_id: str, page: str, form: WebElement,
+                   questions: list[dict], answers: dict) -> None:
+    choices = pick_answers(questions, answers)
+    for q, selected in zip(questions, choices):
+        if step(driver, job_id) != page:
+            raise ValueError("页面已改变，停止填写")
+        controls = form.find_elements(By.NAME, q["field"])
+        if q["type"] == "select" and len(controls) == 1:
+            selector = Select(controls[0])
+            selector.select_by_visible_text(selected[0])
+            if selector.first_selected_option.text.strip() != selected[0]:
+                raise ValueError("页面未确认下拉答案")
+            continue
+        if len(controls) != len(q["options"]):
+            raise ValueError("表单控件数目变化")
+        labels = {el.get_attribute("for"): el for el in form.find_elements(By.CSS_SELECTOR, "label[for]")}
+        for control, option in zip(controls, q["options"]):
+            label = labels.get(control.get_attribute("id"))
+            if not label or " ".join(label.text.split()) != " ".join(option.split()):
+                raise ValueError("页面上的选项已改变")
+            if control.is_selected() != (option in selected) and (q["type"] == "checkbox" or option in selected):
+                label.click()
+        if [c.is_selected() for c in controls] != [opt in selected for opt in q["options"]]:
+            raise ValueError("页面未确认选项")
+    print("已回读确认答案", len(questions))
+
+
+def open_draft(bot: JobsDBEasyApplier, job: Job) -> None:
+    driver = bot.driver
+    job_id = job.get_platform_data("job_id")
+    # 职位详情有时先于账号的已投状态渲染。每次重新定位，禁止重复点击。
+    def ready(browser: WebDriver) -> WebElement | bool:
+        panel = detail_panel(browser)
+        link = apply_link(panel) if panel else None
+        return link if bot._confirmed_button(link, job_id) else False
+    link = WebDriverWait(driver, 12).until(ready)
+    existing = set(driver.window_handles)
+    link.click()
+    WebDriverWait(driver, 20).until(lambda d: set(d.window_handles) != existing or "/apply" in d.current_url)
+    tabs = set(driver.window_handles) - existing
+    if len(tabs) == 1:
+        driver.switch_to.window(tabs.pop())
+    if len(tabs) > 1 or step(driver, job_id) != "":
+        raise ValueError("未进入目标职位附件页")
+    bot._application_job_id = job_id
+
+
+def check_profile(driver: WebDriver, job_id: str, resume: Path, letter: Path) -> None:
+    wait = WebDriverWait(driver, 40)
+    wait.until(lambda d: step(d, job_id) == "/profile" and
+               d.find_elements(By.CSS_SELECTOR, '[data-automation="add-role"]'))
+    print("资料页已加载，不更改个人档案")
+    checked_continue(driver, job_id, "/profile")
+    wait.until(lambda d: step(d, job_id) == "/review" or d.find_elements(By.CSS_SELECTOR, '[role=dialog]'))
+    if step(driver, job_id) != "/review":
+        raise ValueError("个人资料页有确认弹窗，停止自动操作")
+    wait.until(lambda d: d.find_elements(By.CSS_SELECTOR, 'button[data-testid="review-submit-application"]'))
+    wait.until(lambda d: d.find_elements(By.CSS_SELECTOR, '[data-testid="resume-upload"], [data-testid="edit-resume"]'))
+    print("已到审阅页，未点击提交。两份文件名回显", attachments_visible(driver, resume.name, letter.name))
+    print("审阅页文件标志", [el.get_attribute("data-testid") for el in driver.find_elements(
+        By.CSS_SELECTOR, '[data-testid^="cover-letter-"], [data-testid^="resume-"]')])
+    if not attachments_visible(driver, resume.name, letter.name):
+        raise ValueError("未确认两份文件的回显")
