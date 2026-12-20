@@ -55,6 +55,21 @@ class PanelTests(unittest.TestCase):
         self.assertIsNone(expiry("2026-10-01", 1, now))
         self.assertEqual(expiry((now - timedelta(minutes=58)).isoformat(), 1, now), now + timedelta(minutes=2))
 
+    def test_browser_mode(self) -> None:
+        from src.panel.browser import open_browser
+
+        self.assertFalse(Plan.parse(PLAN).headless)
+        self.assertTrue(Plan.parse(dict(PLAN, platform="linkedin")).headless)
+        with self.assertRaises(ValueError):
+            Plan.parse(dict(PLAN, headless="false"))
+        with patch("src.live_cli._resolve_chrome_service"), patch("src.panel.browser.webdriver.Chrome") as chrome:
+            for headless in (False, True):
+                plan = Plan.parse(dict(PLAN, headless=headless))
+                open_browser(headless=plan.headless)
+                args = chrome.call_args.kwargs["options"].arguments
+                self.assertEqual("--headless=new" in args, headless)
+                self.assertTrue(any(a.startswith("--user-data-dir=") for a in args))
+
     def test_headless_and_block(self) -> None:
         opts = chromeBrowserOptions(headless=True).arguments
         self.assertIn("--headless=new", opts)
@@ -88,7 +103,7 @@ class PanelTests(unittest.TestCase):
 
     def test_order_quota_and_duplicate(self) -> None:
         with TemporaryDirectory() as tmp, patch.object(pipeline, "DEFAULT_HISTORY", Path(tmp) / "test.db"), \
-                patch.object(pipeline, "Screen"), patch.object(pipeline.browser, "headless"), \
+                patch.object(pipeline, "Screen"), patch.object(pipeline.browser, "open_browser") as launch, \
                 patch.object(pipeline.browser, "listing") as listing, \
                 patch.object(pipeline.browser, "detail", side_effect=lambda d, t, p, card: card), \
                 patch("src.panel.apply.send") as send:
@@ -96,6 +111,7 @@ class PanelTests(unittest.TestCase):
             send.return_value = "SUCCESS"
             task = Task(Plan.parse(PLAN), pipeline.cycle, 1800)
             pipeline.cycle(task)
+            launch.assert_called_once_with(headless=False)
             self.assertTrue(task.complete())
             self.assertEqual(task.keyword, "software engineering")
             self.assertEqual(task.counts["sent"], 2)

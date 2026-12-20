@@ -5,14 +5,14 @@ const states = {idle:"待启动", running:"运行中", waiting:"等待新职位"
                 stopping:"停止中", stopped:"已停止", done:"已达标"};
 let config, site = "jobsdb", last = {}, busy = false, closed = false, promptAction;
 const drafts = {
-  jobsdb:{keywords:["AI engineering","software engineering"], hours:336, target:30, model:"deepseek"},
-  linkedin:{keywords:['"AI Engineer" OR "Machine Learning Engineer"', "software engineering"], hours:1, target:20, model:"deepseek"}
+  jobsdb:{keywords:["AI engineering","software engineering"], hours:336, target:30, model:"deepseek", headless:false},
+  linkedin:{keywords:['"AI Engineer" OR "Machine Learning Engineer"', "software engineering"], hours:1, target:20, model:"deepseek", headless:true}
 };
 function duration(n) {return n===1 ? "近 1 小时" : "近 "+ n/24 +" 天";}
 function readPlan() {
   return {platform:site, keywords:$("keywords").value.split("\n").map(w=>w.trim()).filter(Boolean),
           hours:Number($("hours").value), model:$("model").value, target:Number($("target").value),
-          submit:$("submit").checked};
+          headless:$("mode").value==="headless", submit:$("submit").checked};
 }
 function loadPlan(platform, plan) {
   site = platform;
@@ -21,6 +21,7 @@ function loadPlan(platform, plan) {
   $("keywords").value = plan.keywords.join("\n");
   $("tip").textContent = site==="linkedin" ? '同一行可用 AND、OR、NOT 和英文引号。近 1 小时会复核卡片时间。' : "";
   for(const key of ["hours","model","target"]) $(key).value=plan[key];
+  $("mode").value=plan.headless?"headless":"headed";
   $("submit").checked = !!plan.submit;
   caption();
 }
@@ -46,7 +47,7 @@ function render(s) {
   if(plan) {
     $("title").textContent=names[plan.platform]+(plan.submit?" · 真实投递":" · 仅筛选");
     $("current").textContent = s.keyword || "准备中";
-    $("summary").textContent = duration(plan.hours)+" · "+config.models[plan.model];
+    $("summary").textContent = duration(plan.hours)+" · "+(plan.headless?"无头":"有头")+" · "+config.models[plan.model];
     const count = plan.submit?s.sent:s.matched;
     $("number").textContent = count;
     $("unit").textContent = plan.submit?"已提交":"已匹配";
@@ -127,7 +128,7 @@ $("form").onsubmit=e=>{
   const plan=readPlan();
   const start=()=>sync("start",plan);
   if(!plan.submit) return start();
-  ask("确认启动真实投递？",names[site]+" · "+duration(plan.hours)+" · 最多 "+plan.target+" 份\n"+
+  ask("确认启动真实投递？",names[site]+(plan.headless?" · 无头":" · 有头")+" · "+duration(plan.hours)+" · 最多 "+plan.target+" 份\n"+
     plan.keywords.join(" → ")+"\n\n会向雇主发送申请，可能受平台自动化规则限制。关闭网页后仍在后台运行。",start);
 };
 $("stop").onclick=()=>sync("stop",{id:last.id});

@@ -75,7 +75,8 @@ class Task:
         try:
             while not self.complete():
                 self.check()
-                self.note("正在启动专用无头浏览器")
+                mode = "无头" if self.plan.headless else "有头"
+                self.note(f"正在启动专用 Chrome（{mode}模式）")
                 self.cycle(self)
                 if self.complete():
                     break

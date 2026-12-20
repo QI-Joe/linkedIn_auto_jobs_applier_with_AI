@@ -98,7 +98,7 @@ def cycle(task: Task) -> None:
         screen = Screen(task.plan.model)
     except Exception as exc:
         raise Pause(f"模型初始化失败（{type(exc).__name__}），请检查所选模型的 API Key") from None
-    with browser.headless() as driver:
+    with browser.open_browser(headless=task.plan.headless) as driver:
         driver.set_page_load_timeout(35)
         for word in task.plan.keywords:
             with task.lock:

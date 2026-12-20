@@ -32,6 +32,10 @@ software engineering</textarea>
             <label>目标数量<input id="target" type="number" min="1" max="50" value="30" required></label>
           </div>
           <label>筛选模型<select id="model"></select></label>
+          <label>浏览器模式<select id="mode">
+            <option value="headed">有头 · 显示专用 Chrome，可能切换焦点</option>
+            <option value="headless">无头 · 不显示浏览器窗口</option>
+          </select></label>
           <label class="switch"><input type="checkbox" id="submit"><b>真实投递</b><span>关闭时只筛选</span></label>
           <button class="primary" id="start" disabled>开始筛选</button>
         </fieldset>

@@ -1,4 +1,4 @@
-"""面板只在空白无头标签中打印，避免调用桌面 Office 或系统打印对话框。"""
+"""面板只在专用空白标签中打印，避免调用桌面 Office 或系统打印对话框。"""
 from base64 import b64decode
 from html import escape
 from pathlib import Path

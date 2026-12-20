@@ -1,4 +1,4 @@
-"""面板只用独立配置的无头 Chrome。拒绝访问、登录失效或结构变化时停止轮询。"""
+"""面板按任务选择专用 Chrome 的显示模式。拒绝访问、登录失效或结构变化时停止轮询。"""
 import subprocess
 from urllib.parse import parse_qs, urlsplit
 
@@ -16,11 +16,11 @@ from src.panel.search import address
 from src.utils.job import Job
 
 
-def headless() -> WebDriver:
+def open_browser(*, headless: bool) -> WebDriver:
     from src.live_cli import _resolve_chrome_service, chromeBrowserOptions
-    options = chromeBrowserOptions(headless=True)
-    if "--headless=new" not in options.arguments:
-        raise Pause("未启用无头模式，拒绝启动")
+    options = chromeBrowserOptions(headless=headless)
+    if ("--headless=new" in options.arguments) != headless:
+        raise Pause("浏览器模式与任务配置不一致，已停止启动")
     service = _resolve_chrome_service()
     # Windows 的 chromedriver 是控制台程序，独立后台启动时也不允许弹出命令窗口。
     service.creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)

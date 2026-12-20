@@ -20,6 +20,7 @@ class Plan:
     target: int
     model: str
     submit: bool
+    headless: bool
 
     @classmethod
     def parse(cls, data: dict) -> "Plan":
@@ -30,6 +31,10 @@ class Plan:
             raise ValueError("请选择平台支持的时间范围")
         if not isinstance(model, str) or model not in MODELS or type(submit) is not bool:
             raise ValueError("模型或提交模式无效")
+        # 只改变 JobsDB 的默认模式，LinkedIn 保持原有的无头配置。
+        headless = data.get("headless", site != "jobsdb")
+        if type(headless) is not bool:
+            raise ValueError("浏览器模式无效")
         if type(target) is not int or not 1 <= target <= DAILY_LIMIT:
             raise ValueError("目标必须为 1 到 50 的整数")
         if not isinstance(words, list) or not 1 <= len(words) <= 10:
@@ -40,4 +45,4 @@ class Plan:
                 raise ValueError("每个关键词需要 1 到 160 个可见字符")
             if word.strip() not in queue:
                 queue.append(word.strip())
-        return cls(site, tuple(queue), hours, target, model, submit)
+        return cls(site, tuple(queue), hours, target, model, submit, headless)

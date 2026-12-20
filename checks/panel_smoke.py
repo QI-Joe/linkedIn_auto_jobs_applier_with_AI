@@ -103,7 +103,7 @@ def verify(driver: WebDriver, temp: Path, platform: str) -> None:
     with patch.object(driver, "get", local_page), \
          patch.object(type(driver), "current_url", new_callable=PropertyMock, side_effect=current), \
          patch.object(pipeline, "DEFAULT_HISTORY", history.path), \
-         patch.object(pipeline.browser, "headless", return_value=nullcontext(driver)), \
+         patch.object(pipeline.browser, "open_browser", return_value=nullcontext(driver)), \
          patch("src.panel.models.Screen.accepts", return_value=True), \
          patch("src.panel.models.Screen.__init__", return_value=None), \
          patch("src.utils.coverLetter.CoverLetterPDF.__init__", pdf_dir), \
