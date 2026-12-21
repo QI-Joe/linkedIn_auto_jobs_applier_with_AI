@@ -14,7 +14,7 @@ from src.jobsdb.jobsdb_easy_applier import JobsDBEasyApplier
 from src.jobsdb.preparation import fill_questions
 from src.jobsdb.scraper import checked_continue, step
 from src.linkedin.questions import load_answers
-from src.linkedin.review import Package, review
+from src.linkedin.review import Package, ReviewTrace, review
 from src.panel.config import DAILY_LIMIT
 from src.panel.documents import letter_style, render_letter, resume_source
 from src.panel.answers import supported_answer
@@ -93,16 +93,18 @@ def jobsdb(driver: WebDriver, db: JobHistory, job: Job, guard: Callable[[], None
 
 
 def linkedin(driver: WebDriver, db: JobHistory, job: Job, guard: Callable[[], None],
-          task: Task, choice: str) -> str:
+             task: Task, choice: str) -> str | Review:
     resume = resume_source(choice)
-    task.attachment(job, choice, "LinkedIn · 已选择 Resume.pdf · 本流程仅提交简历")
+    task.attachment(job, choice, "LinkedIn · 已选本地简历，等待站内核验")
     package = Package(job, resume, digest(resume))
     key = job.get_platform_data("job_id")
     path = Path("env/linkedin") / f"{key}.json"
     answers = load_answers(path if path.exists() else None, key)
     guard()
-    return review(driver, db, package, True, DAILY_LIMIT, cache_only=False, answers=answers,
-                  before_submit=guard, resolver=supported_answer)
+    trace = ReviewTrace(report=lambda message: task.attachment(job, choice, message))
+    result = review(driver, db, package, True, DAILY_LIMIT, cache_only=False, answers=answers,
+                    before_submit=guard, resolver=supported_answer, trace=trace)
+    return Review(trace.reason) if result == "NEEDS_REVIEW" else result
 
 
 def send(driver: WebDriver, db: JobHistory, job: Job, guard: Callable[[], None],
