@@ -15,6 +15,7 @@ from src.jobsdb.jobsdb_easy_applier import JobsDBEasyApplier
 from src.jobsdb.preparation import fill_questions
 from src.jobsdb.scraper import checked_continue, step
 from src.linkedin.questions import load_answers
+from src.linkedin.field_spec import FieldSpec
 from src.linkedin.scraper import dismiss_receipt
 from src.linkedin.review import Package, ReviewTrace, review
 from src.panel.config import DAILY_LIMIT
@@ -118,7 +119,17 @@ def linkedin(driver: WebDriver, db: JobHistory, job: Job, guard: Callable[[], No
             task.preview.capture(driver, f"{key} · {message}")
 
     trace = ReviewTrace(report=report, verify_retry=task.retry_id == key)
-    resolver = LinkedInAnswers(job.title, task.plan.model, lambda msg: task.note(f"{key} · {msg}"))
+    def audit(spec: FieldSpec, outcome: str) -> None:
+        # 只记录雇主题目和约束，不落盘原始答案、联系方式或模型上下文。
+        if task.audit_path:
+            record = dict(job_id=key, outcome=outcome, **spec.payload())
+            try:
+                with task.audit_path.with_suffix(".questions.jsonl").open("a", encoding="utf8") as file:
+                    file.write(json.dumps(record, ensure_ascii=False) + "\n")
+            except OSError:
+                task.note(f"{key} · 未能写入题目记录", "warn")
+
+    resolver = LinkedInAnswers(job.title, task.plan.model, lambda msg: task.note(f"{key} · {msg}"), audit=audit)
     result = review(driver, db, package, True, DAILY_LIMIT, cache_only=task.retry_id == key, answers=answers,
                     before_submit=guard, resolver=resolver, trace=trace)
     return Review(trace.reason, trace.retryable) if result == "NEEDS_REVIEW" else result

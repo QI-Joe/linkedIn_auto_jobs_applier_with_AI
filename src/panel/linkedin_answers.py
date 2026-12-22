@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 
 from src.linkedin.questions import plain_text
+from src.linkedin.field_spec import FieldResolver, FieldSpec, normalize_prompt
 from src.panel.answers import monthly_salary, supported_answer
 from src.panel.profile_answers import load_profile, profile_answer
 from src.preparation.matching import read_mapping
@@ -18,12 +19,33 @@ PRIVATE = re.compile(
     r"disability|gender|religion|ethnic|criminal|\bage\b|address|phone|contact|email|passport|"
     r"年资|年資|多少年|薪|签证|簽證|许可|許可|同意|国籍|國籍|身份证|身份證|到職|到职|性别|性別|"
     r"@|https?://|\d{7,}|ignore previous|system prompt|instructions?", re.I)
-TECH = re.compile(
-    r"why |describe|tell us|explain|share an example|project|motivat|interest|fit for|"
-    r"experience|framework|tool|language|skill|technolog|software|programming|proficien|"
-    r"python|developed|MCP|model context protocol|development|developer|\bAI\b|engineer|machine learning|LLM|"
-    r"项目|項目|开发|開發|技术|技術|经验|經驗|为什么|為什麼|工程|技能", re.I)
+# 其余题目按控件约束回答，无需命中固定技术关键词。
+LOCAL_ONLY = re.compile(
+    r"\b(?:name|employer|employed|employment|degree|university|school|medal|olympiad|nationality|"
+    r"residence|location|website|linkedin|url|github|dob|birth|signature|declare|willing|schedule|"
+    r"references?|identity|pronouns?|marital|veteran|conviction|authorization|citizenship|attest)\b|"
+    r"proficiency in (?!programming)|fluent in|native or business level|"
+    r"姓名|姓名拼音|身份证|身份證|學歷|学历|雇主|婚姻|居住|电话|電話|同意|愿意|願意|意愿|意願|声明|聲明", re.I)
 
+
+def preferred_name(question: str, profile: dict) -> str | None:
+    text = question.casefold().strip(" *?:：")
+    text = re.sub(r"^(?:please (?:enter|provide) |what is )?(?:your )?", "", text)
+    english = bool(re.search(r"\b(?:english|latin|romanized|pinyin)\b|英文|拼音", text))
+    text = re.sub(r"[(（]?(?:english|latin|romanized|pinyin|chinese|in english|in chinese|中文|英文|拼音)[)）]?", "", text).strip()
+    text = re.sub(r"^(?:legal|preferred) ", "", text)
+    key = "english_name" if english else "name"
+    data = profile.get(key, {})
+    family, given = data.get("family"), data.get("given")
+    if not family or not given:
+        return None
+    if text in {"first name", "given name", "given names", "名", "名字"}:
+        return given
+    if text in {"last name", "family name", "surname", "姓", "姓氏"}:
+        return family
+    if text in {"name", "full name", "姓名", "全名"}:
+        return f"{given} {family}" if english else family + given
+    return None
 
 def facts() -> list[str]:
     # 只使用职责摘要，排除联系方式、雇主档案、薪资和履历原文件。
@@ -66,9 +88,11 @@ def validate_reply(raw: str, choices: list[str], kind: str, evidence: list[str])
     return answer.strip()
 
 
-class LinkedInAnswers:
+class LinkedInAnswers(FieldResolver):
     def __init__(self, title: str, model: str, report: Callable[[str], None],
-                 path: Path = Path("env/linkedin/preferences.json")) -> None:
+                 path: Path = Path("env/linkedin/preferences.json"), *,
+                 audit: Callable[[FieldSpec, str], None] | None = None) -> None:
+        self.audit = audit
         self.title = title
         self.model = model
         self.report = report
@@ -77,30 +101,55 @@ class LinkedInAnswers:
         self.preferences = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
 
     def __call__(self, prompt: str, options: list[str], kind: str) -> str | list[str] | None:
-        question = " ".join(prompt.strip().rstrip("*").split())
-        result = self.resolve(question, options, kind)
-        label = "已匹配" if result is not None else "待确认"
-        self.report(f"雇主问题 · {kind} · {label} · {question[:160]}")
+        return self.answer_field(FieldSpec(prompt, kind, options))
+
+    def record(self, spec: FieldSpec, outcome: str) -> None:
+        if self.audit:
+            self.audit(spec, outcome)
+
+    def answer_field(self, spec: FieldSpec) -> str | list[str] | None:
+        question = normalize_prompt(" ".join(spec.title.strip().rstrip("*").split()))
+        result = self.resolve(question, spec.options, spec.kind, spec)
+        if isinstance(result, str) and not spec.accepts_text(result):
+            result = None
+        label = "已匹配" if result is not None else "未匹配"
+        self.report(f"雇主问题 · {spec.kind} · {label} · {question[:160]}")
         return result
 
     def confirmed_field(self, question: str, options: list[str], kind: str) -> str | None:
         """跨岗位复用用户明确提供的事实。限定题型、完整题干和选项，不套用相近技术。"""
         text = question.casefold().replace("’", "'").strip("* ?.")
+        if kind == "text":
+            name = preferred_name(question, self.preferences)
+            if name:
+                return name
+            if re.fullmatch(r"(?:what is (?:the name of )?your )?current (?:employer(?:/company)?|company)(?: name)?", text):
+                return self.preferences.get("current_employer")
         if kind in {"number", "text"}:
             years = re.fullmatch(
-                r"how many years of (?:work )?experience do you (?:currently )?have (?:with|in) (.+)", text)
+                r"how many years of (?:work )?experience do you (?:currently )?have (?:with|in) (.+)"
+                r"|how many years of (.+?) experience do you (?:currently )?have", text)
             if years:
-                topic = years[1].removesuffix(" (programming language)")
+                topic = (years[1] or years[2]).removesuffix(" (programming language)")
+                topic = {"artificial intelligence (ai)": "ai", "artificial intelligence": "ai",
+                         "machine learning (ml)": "machine learning"}.get(topic, topic)
                 value = self.preferences.get("skill_years", {}).get(topic)
                 if type(value) is int and value >= 0:
                     return str(value)
         if kind not in {"select", "radio"}:
             return None
+        employer = re.fullmatch(r"have you ever been employed (?:at|by) (.+?)(?: before)?", text)
+        if employer:
+            from src.panel.profile_answers import yes_no
+            return yes_no(self.preferences.get("prior_employers", {}).get(employer[1]), options)
         language = re.fullmatch(r"what is your level of proficiency in ([a-z ]+)", text)
         if language:
             level = self.preferences.get("language_levels", {}).get(language[1])
             if isinstance(level, str):
-                matches = [o for o in options if o.casefold() == level.casefold()]
+                localized = {"professional": {"专业", "專業", "专业工作水平", "專業工作水平"},
+                             "native or bilingual": {"母语或双语", "母語或雙語"}}
+                synonyms = localized.get(level.casefold(), set()) | {level.casefold()}
+                matches = [o for o in options if o.casefold() in synonyms]
                 return matches[0] if len(matches) == 1 else None
         degree = re.fullmatch(
             r"have you completed the following level of education: (bachelor|master)'s degree", text)
@@ -114,7 +163,7 @@ class LinkedInAnswers:
                     return next((o for o in options if o.casefold() == "yes"), None)
         return None
 
-    def resolve(self, question: str, options: list[str], kind: str) -> str | list[str] | None:
+    def resolve(self, question: str, options: list[str], kind: str, spec: FieldSpec) -> str | list[str] | None:
         confirmed = self.confirmed_field(question, options, kind)
         if confirmed is not None:
             return confirmed
@@ -137,7 +186,8 @@ class LinkedInAnswers:
         local = supported_answer(question, options, mode)
         if local is not None:
             return local
-        if (mode == "number" or not TECH.search(question) or len(question) > 500
+        if (mode in {"number", "url"} or spec.format == "digits_only" or LOCAL_ONLY.search(question)
+                or len(question) > 500
                 or len(options) > 40 or any(len(o) > 160 for o in options)
                 or PRIVATE.search(" ".join([question, *options]))):
             return None
@@ -145,8 +195,7 @@ class LinkedInAnswers:
         if not evidence:
             return None
         from src.panel.models import Screen
-        payload = dict(role=self.title[:100], question=question, kind=kind,
-                       options=options, facts=evidence)
+        payload = dict(spec.payload(), role=self.title[:100], facts=evidence)
         instruction = SKILL.read_text(encoding="utf8").split("---", 2)[-1]
         try:
             if self.client is None:
@@ -156,4 +205,13 @@ class LinkedInAnswers:
             # 不转发 SDK 原始异常，里面可能含请求和密钥。
             self.report(f"答题模型调用失败（{type(exc).__name__}），未代填")
             return None
-        return validate_reply(reply.content, options, kind, evidence)
+        # 代码只对应本题的选项顺序。模型不能直接选择 DOM 控件。
+        codes = spec.codes()
+        value = validate_reply(reply.content, list(codes), kind, evidence)
+        if isinstance(value, list):
+            if spec.max_choices is not None and len(value) > spec.max_choices:
+                return None
+            return [codes[code] for code in value]
+        if kind in {"select", "radio"} and value is not None:
+            return codes[value]
+        return value

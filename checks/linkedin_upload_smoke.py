@@ -161,7 +161,28 @@ def verify_mixed_forms(driver: webdriver.Chrome) -> None:
     <input aria-label="Middle name"><input type="tel" required value="123">"""
     assert complete_step(page(contact), {}, False)
     assert not complete_step(page(contact.replace('value="A"', 'value=""')), {}, False)
-    assert not complete_step(page(contact + '<input aria-label="Other question">'), {}, False)
+    assert not complete_step(page(contact + '<input aria-label="Other question" required>'), {}, False)
+    history = []
+    answerer = LinkedInAnswers("Engineer", "deepseek", lambda msg: None, Path("absent"),
+                               audit=lambda spec, outcome: history.append((spec, outcome)))
+    answerer.preferences = {"name": {"family": "李", "given": "小明"}}
+    form = page(contact + '<input aria-label="Website (optional)" type="url">')
+    assert complete_step(form, {}, False, answerer)
+    assert [f.get_attribute("value") for f in form.find_elements(By.TAG_NAME, "input")] == [
+        "小明", "李", "", "123", ""]
+    assert len(history) == 3 and history[-1][1] == "选填留空"
+    assert complete_step(page('<input aria-label="Website (optional)">'), {}, False, answerer)
+    assert not complete_step(page('<input aria-label="Website (optional)" required>'), {}, False, answerer)
+    assert not complete_step(page('<input aria-label="Website (optional)" value="old">'), {}, False, answerer)
+    assert not complete_step(page('<input aria-label="Website*" aria-required="false">'), {}, False, answerer)
+    assert complete_step(page('<input aria-label="Website" aria-required="false">'), {}, False, answerer)
+    assert not complete_step(page('<input aria-label="Expected monthly salary" required>'),
+                             {"Expected monthly salary":"HK$1000"}, False)
+    assert not complete_step(page('<input type="number" aria-label="Years?" min="0" max="5">'),
+                             {"Years?":"7"}, False)
+    assert complete_step(page('<fieldset aria-required="false"><legend>Other?</legend>'
+                              '<label><input type="radio">Yes</label><label><input type="radio">No</label>'
+                              '</fieldset>'), {}, False)
     assert not complete_step(page('<div role="combobox"></div>'), {}, False)
     radio = """<div><p>Authorized?*</p><fieldset role="radiogroup">
         <input aria-label="Authorized?" name="a" type="radio" id="y" checked><label for="y"><span>Yes</span></label>
