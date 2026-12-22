@@ -18,6 +18,8 @@ from src.linkedin.review import Package, ReviewTrace, review
 from src.panel.config import DAILY_LIMIT
 from src.panel.documents import letter_style, render_letter, resume_source
 from src.panel.answers import supported_answer
+from src.panel.profile_answers import load_profile, profile_answer
+from src.panel.linkedin_answers import LinkedInAnswers
 from src.panel.runner import Pause, Task
 from src.preparation.history import JobHistory
 from src.preparation.materials import digest
@@ -55,6 +57,7 @@ def jobsdb(driver: WebDriver, db: JobHistory, job: Job, guard: Callable[[], None
     task.attachment(job, choice, f"已生成 {letter_style(choice, job.title)} 版 {op.pdf.name}")
     guard()
     open_draft(bot, job)
+    task.preview.capture(driver, f"{key} · 申请材料")
     guard()
     bot.document_page_control()
     task.attachment(job, choice, f"已选 Resume.pdf · 已上传 {op.pdf.name}")
@@ -62,14 +65,17 @@ def jobsdb(driver: WebDriver, db: JobHistory, job: Job, guard: Callable[[], None
     stage = wait.until(lambda d: step(d, key))
     guard()
     if stage.startswith("/role-requirement"):
+        task.preview.capture(driver, f"{key} · 雇主问题")
         path = Path("env/panel_answers.json")
         answers = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
         form = wait.until(lambda d: d.find_element(By.TAG_NAME, "form"))
         questions = fill_questions(html.fromstring(form.get_attribute("outerHTML")), {})
+        profile = load_profile()
         for item in questions:
             label = item["question"]
             if label and label not in answers:
-                value = supported_answer(label, item["options"], item["type"])
+                value = (profile_answer(profile, label, item["options"], item["type"])
+                         or supported_answer(label, item["options"], item["type"]))
                 if value:
                     answers[label] = value
                     task.note(f"{key} · 已按履历匹配 · {label[:150]}")
@@ -88,6 +94,7 @@ def jobsdb(driver: WebDriver, db: JobHistory, job: Job, guard: Callable[[], None
     if not action_ready(driver, button, "Submit application"):
         return "NEEDS_REVIEW"
     task.attachment(job, choice, f"审阅页已核对 Resume.pdf 和 {op.pdf.name}")
+    task.preview.capture(driver, f"{key} · 审阅页")
     bot.allow_submit = True
     return bot.submit_review(button, before_submit=guard)
 
@@ -101,9 +108,22 @@ def linkedin(driver: WebDriver, db: JobHistory, job: Job, guard: Callable[[], No
     path = Path("env/linkedin") / f"{key}.json"
     answers = load_answers(path if path.exists() else None, key)
     guard()
-    trace = ReviewTrace(report=lambda message: task.attachment(job, choice, message))
+
+    def report(message: str) -> None:
+        task.attachment(job, choice, message)
+        if "已进入下一步" not in message:
+            task.preview.capture(driver, f"{key} · {message}")
+
+    def confirm() -> bool:
+        def refresh() -> None:
+            guard()
+            task.preview.capture(driver, f"{key} · 审阅页，等待确认")
+        return task.confirm_submission(job, choice, refresh)
+
+    trace = ReviewTrace(report=report, confirm=confirm)
+    resolver = LinkedInAnswers(job.title, task.plan.model, lambda msg: task.note(f"{key} · {msg}"))
     result = review(driver, db, package, True, DAILY_LIMIT, cache_only=False, answers=answers,
-                    before_submit=guard, resolver=supported_answer, trace=trace)
+                    before_submit=guard, resolver=resolver, trace=trace)
     return Review(trace.reason) if result == "NEEDS_REVIEW" else result
 
 

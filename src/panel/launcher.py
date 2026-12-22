@@ -8,6 +8,8 @@ import sys
 import time
 import webbrowser
 
+from src.panel.version import RUNNING
+
 ROOT = Path(__file__).resolve().parents[2]
 PORT = 8765
 URL = f"http://127.0.0.1:{PORT}/"
@@ -43,6 +45,7 @@ def status() -> dict | None:
     current = request("status")
     if "state" not in current:
         raise RuntimeError("无法确认工作台状态")
+    current["outdated"] = config.get("build") != RUNNING
     return current
 
 
@@ -83,17 +86,21 @@ def start() -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--restart", action="store_true", help="仅在无活动任务时重启服务")
-    parser.add_argument("--no-open", action="store_true", help="不打开浏览器")
+    display = parser.add_mutually_exclusive_group()
+    display.add_argument("--no-open", action="store_true", help="只启动服务（默认）")
+    display.add_argument("--open", action="store_true", help="显式使用系统浏览器打开工作台")
     args = parser.parse_args()
     try:
         current = status()
-        if current is not None and args.restart:
+        if current is not None and (args.restart or current.get("outdated")):
+            if current.get("outdated"):
+                print("工作台版本有变化，仅在无活动任务时重启。")
             restart_idle(current)
             current = None
         if current is None:
             start()
-        print("投递工作台已就绪", URL)
-        if not args.no_open:
+        print("投递工作台已就绪", URL, "版本", RUNNING)
+        if args.open:
             webbrowser.open(URL)
         return 0
     except (OSError, HTTPException, ValueError, RuntimeError) as exc:

@@ -90,3 +90,8 @@ dialog::backdrop{background:#0c232968}
 .overview{gap:20px}.gauge{width:105px}h3{font-size:18px}.tabs button{padding:10px}
 body.active .right{grid-row:1}#connection,.intro span{font-size:12px}.subtle{padding:6px 9px}
 }
+
+#preview summary{cursor:pointer;font-size:16px;font-weight:600;color:var(--green)}
+#preview .hint{margin:8px 0}
+#frameInfo{font-size:13px;color:var(--muted)}
+#frame{width:100%;margin-top:10px;border:1px solid var(--line);border-radius:8px}

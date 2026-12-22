@@ -56,6 +56,29 @@ def public_detail(root, url, card):
                date_posted=card.date_posted, platform_specific_data=dict(card.platform_specific_data))
 
 
+AGE = re.compile(r"(?<![\d.])\d{1,4}\s*(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|"
+                 r"秒|分钟|分鐘|小时|小時|天|周|週)\s*(?:ago\b|前)|\bjust now\b|刚刚|剛剛", re.I)
+
+
+def detail_time(root: HtmlElement, selected_id: str) -> str:
+    """只读已选职位标题的邻近元数据，不采信职位描述、推荐卡或公司动态。"""
+    links = [a for a in root.xpath('.//a[contains(@href, "/jobs/view/")]')
+             if urlsplit(a.get("href")).path.rstrip("/") == f"/jobs/view/{selected_id}"]
+    for link in links:
+        for node in list(link.iterancestors())[:6]:
+            if node.tag in {"body", "main", "html"} or node.xpath(
+                    './/*[@componentkey="SearchResultsMainContent" or @data-testid="expandable-text-box"]'):
+                break
+            stamps = {t for t in node.xpath(".//time/@datetime") if "T" in t}
+            if stamps:
+                return stamps.pop() if len(stamps) == 1 else ""
+            ages = {m[0] for p in node.xpath(".//p|.//span|.//time")
+                    for m in AGE.finditer(" ".join(p.text_content().split()))}
+            if ages:
+                return ages.pop() if len(ages) == 1 else ""
+    return ""
+
+
 def read_jobs(root: HtmlElement, selected_id: str = "") -> list[Job]:
     columns = root.xpath('.//*[@componentkey="SearchResultsMainContent"]')
     if not columns:
@@ -112,6 +135,7 @@ def read_jobs(root: HtmlElement, selected_id: str = "") -> list[Job]:
         descriptions = root.xpath('.//h2[normalize-space(.)="About the job"]/../..//*[@data-testid="expandable-text-box"]')
         if paths == {f"/jobs/view/{selected_id}"} and len(descriptions) == 1:
             job = jobs[selected_id]
+            job.set_platform_data("detail_time", detail_time(root, selected_id))
             description = descriptions[0]
             job.description = " ".join(description.itertext()).strip()
             for group in description.xpath(".//ul|.//ol"):

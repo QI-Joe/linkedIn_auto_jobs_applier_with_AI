@@ -8,7 +8,10 @@ from pypdf import PdfWriter
 from selenium import webdriver
 from selenium.webdriver.common.by import By
 
+from src.linkedin.questions import complete_step
 from src.linkedin.review import Package, ReviewTrace, review
+from src.linkedin import scraper
+from src.panel.linkedin_answers import LinkedInAnswers
 from src.linkedin.upload import resume_picker
 from src.live_cli import _resolve_chrome_service
 from src.preparation.history import JobHistory
@@ -18,7 +21,7 @@ from src.utils.job import Job
 
 PAGE = r"""
 <button onclick="this.remove(); contact()">Easy Apply</button>
-<main></main>
+<div role="status"></div><main></main>
 <script>
 const main = document.querySelector('main');
 const original = HTMLInputElement.prototype.click;
@@ -41,13 +44,18 @@ function file() {
  input.onchange = () => {
    if (input.files[0].name !== 'Resume.pdf') throw Error('bad name');
    uploads++;
+   document.querySelector('[role=status]').textContent='Resume uploaded successfully';
    setTimeout(()=>resume(true),120);
  };
  input.click();
 }
 function questions() {
- step('<h3>Additional questions</h3><label for="years">Years?</label><input id="years" type="number" required>'+
-      '<button onclick="if(years.value===\'2\') preview()">Review</button>');
+ step('<h3>Additional questions</h3><p id="titleA">Years?</p><input aria-labelledby="titleA" id="years" type="number" required>'+
+      '<button onclick="if(years.value===\'2\') second()">Next</button>');
+}
+function second() {
+ step('<h3>Additional questions</h3><input aria-label="Months?" id="months" type="number" required>'+
+      '<button onclick="if(months.value===\'4\') preview()">Review</button>');
 }
 function preview() {
  step('<p>Resume.pdf</p><button onclick="sends++;step(\'<h3>Your application was sent</h3>\')">Submit application</button>');
@@ -67,23 +75,120 @@ def verify(driver: webdriver.Chrome, folder: Path, confirmed: bool, *, cached: b
               "Easy Apply", platform_specific_data={"job_id": "42"})
     history.save([job], "browser-detail")
     package = Package(job, source, digest(source))
-    page = PAGE.replace("resume(false)", "resume(true)") if cached else PAGE
+    page = PAGE
+    if cached:
+        page = page.replace("resume(false)", "resume(true)").replace(
+            "<p>Resume.pdf</p><input", '<p>Resume.pdf</p><a href="/ambry/demo">Download</a><input')
     load = driver.get
     messages: list[str] = []
     trace = ReviewTrace(report=messages.append)
     with patch.object(driver, "get", lambda url: load("data:text/html," + quote(page))), \
             patch.object(type(driver), "current_url", new_callable=PropertyMock, return_value=job.link), \
-            patch("src.linkedin.resume_cache.remote_digest", return_value=package.checksum):
+            patch("src.linkedin.resume_cache.remote_digest", return_value=package.checksum) as download:
         result = review(driver, history, package, True, 5, cache_only=cached,
-                        answers={"Years?": "2"} if confirmed else {}, trace=trace)
+                        answers={"Years?": "2", "Months?": "4"} if confirmed else {}, trace=trace)
+        assert download.call_count == int(cached)
     assert result == ("SUCCESS" if confirmed else "NEEDS_REVIEW"), (result, messages)
     counts = driver.execute_script("return [uploads,sends,original===HTMLInputElement.prototype.click]")
     assert counts == [int(not cached), int(confirmed), True], counts
     assert not driver.find_elements(By.CSS_SELECTOR, 'input[type=file]')
-    assert len([m for m in messages if "点击 Next" in m]) == 2, messages
+    assert len([m for m in messages if "点击 Next" in m]) == 2 + int(confirmed), messages
     if not confirmed:
         assert "雇主问题页" in trace.reason, messages
     print(result, messages)
+
+
+def verify_additional_fields(driver: webdriver.Chrome, root: Path) -> None:
+    markup = r"""
+    <section role="dialog"><h3>Additional Questions</h3>
+    <label for="expected">Would you indicate your expected monthly salary?*</label>
+    <input id="expected" type="text" required>
+    <label for="current">Would you please indicate your current monthly salary*</label>
+    <input id="current" type="text" required>
+    <p id="story">Describe a project</p><textarea required aria-labelledby="story"></textarea>
+    <button onclick="if(!/^\d+$/.test(current.value)) err.innerText='Invalid input'">Review</button>
+    <div id="err"></div></section>"""
+    driver.get("data:text/html," + quote(markup))
+    box, label, button = scraper.dialog_step(driver)
+    resolver = LinkedInAnswers("Engineer", "deepseek", print, root / "absent.json")
+    resolver.preferences = dict(currency="HKD", expected_monthly_salary=31000, current_monthly_salary=19000)
+    assert complete_step(box, {"Describe a project": "Built a data pipeline."}, False, resolver)
+    fields = box.find_elements(By.CSS_SELECTOR, "input,textarea")
+    assert [f.get_attribute("value") for f in fields] == ["31000", "19000", "Built a data pipeline."]
+    fields[1].clear()
+    fields[1].send_keys("Prefer not to say")
+    previous = scraper.step_key(box, label)
+    button.click()
+    try:
+        scraper.changed_step(driver, previous)
+    except scraper.InvalidAnswer:
+        assert scraper.needs_input(box)
+    else:
+        raise AssertionError("LinkedIn numeric rejection missed")
+
+    choices = """
+    <div role="dialog"><div role="radiogroup" aria-label="Used Python?">
+    <label><input type="radio" name="tech">Yes</label><label><input type="radio" name="tech">No</label></div>
+    <fieldset><legend>Tools?</legend><label><input type="checkbox">Git</label>
+    <label><input type="checkbox">SQL</label></fieldset></div>"""
+    driver.get("data:text/html," + quote(choices))
+    group = driver.find_element(By.CSS_SELECTOR, '[role=dialog]')
+    assert complete_step(group, {"Used Python?": "Yes"}, False, lambda *args: ["Git", "SQL"])
+    assert len(group.find_elements(By.CSS_SELECTOR, "input:checked")) == 3
+    follow = '<main><label><input type="checkbox" checked>Follow Example to stay up to date with their page</label></main>'
+    driver.get("data:text/html," + quote(follow))
+    main = driver.find_element(By.TAG_NAME, "main")
+    assert not scraper.skip_follow(main, "Other")
+    assert scraper.skip_follow(main, "Example")
+    assert not main.find_elements(By.CSS_SELECTOR, "input:checked")
+
+
+def verify_mixed_forms(driver: webdriver.Chrome) -> None:
+    def page(content: str) -> webdriver.remote.webelement.WebElement:
+        driver.get("data:text/html;charset=utf-8," + quote('<div role="dialog">' + content + '</div>'))
+        return driver.find_element(By.CSS_SELECTOR, '[role=dialog]')
+
+    contact = """<input aria-label="First name" required value="A"><input aria-label="Last name" required value="B">
+    <input aria-label="Middle name"><input type="tel" required value="123">"""
+    assert complete_step(page(contact), {}, False)
+    assert not complete_step(page(contact.replace('value="A"', 'value=""')), {}, False)
+    assert not complete_step(page(contact + '<input aria-label="Other question">'), {}, False)
+    assert not complete_step(page('<div role="combobox"></div>'), {}, False)
+    radio = """<div><p>Authorized?*</p><fieldset role="radiogroup">
+        <input aria-label="Authorized?" name="a" type="radio" id="y" checked><label for="y"><span>Yes</span></label>
+        <input aria-label="Authorized?" name="a" type="radio" id="n"><label for="n"><span>No</span></label>
+        </fieldset></div>"""
+    second = radio.replace("Authorized?", "Fluent?").replace('name="a"', 'name="b"').replace(
+        '"y"', '"yy"').replace('"n"', '"nn"').replace(" checked", "")
+    dropdown = """<label for="l">Level*</label><select id="l" onchange="window.edited=true">
+        <option selected>Native</option><option>Basic</option></select>"""
+    box = page(dropdown + radio + second)
+    values = {"Level": "Native", "Authorized?": "Yes", "Fluent?": "No"}
+    assert complete_step(box, values, False)
+    assert not driver.execute_script("return window.edited")
+    assert box.find_element(By.ID, "nn").is_selected()
+    assert complete_step(box, {**values, "Authorized?": "No"}, False)
+    assert box.find_element(By.ID, "n").is_selected()
+    assert not complete_step(page(radio.replace("Authorized?*", "Different?*")), values, False)
+    # 真实页面里 input 与空 label 在子容器内，可见文字属于外层的独立选项行。
+    separate = """<p>Authorized?*</p><fieldset>
+    <div><div><input type="radio" aria-label="Authorized?" name="x" id="a"><label for="a"></label></div><p>Yes</p></div>
+    <div><div><input type="radio" aria-label="Authorized?" name="x" id="b"><label for="b"></label></div><p>No</p></div>
+    </fieldset>"""
+    box = page(separate)
+    assert complete_step(box, values, False)
+    assert box.find_element(By.ID, "a").is_selected()
+    assert not complete_step(page(separate.replace("<p>No</p>", "")), values, False)
+    multi = """<div><p>Select up to 2 tools*</p><fieldset><label><input type="checkbox" checked>Git</label>
+      <label><input type="checkbox">SQL</label><label><input type="checkbox">C++</label></fieldset></div>"""
+    box = page(multi)
+    assert not complete_step(box, {}, False, lambda *args: ["Git", "SQL", "C++"])
+    assert complete_step(box, {}, False, lambda *args: ["SQL", "C++"])
+    assert [c.is_selected() for c in box.find_elements(By.TAG_NAME, "input")] == [False, True, True]
+    box = page('<input aria-label="Years?" type="text" value="2" maxlength="2" oninput="window.edited=true">')
+    assert complete_step(box, {"Years?": "2"}, False)
+    assert not driver.execute_script("return window.edited")
+    assert not complete_step(box, {"Years?": "ab"}, False)
 
 
 def main() -> None:
@@ -93,6 +198,8 @@ def main() -> None:
         options.add_argument(flag)
     with TemporaryDirectory() as temp, webdriver.Chrome(
             service=_resolve_chrome_service(), options=options) as driver:
+        verify_mixed_forms(driver)
+        verify_additional_fields(driver, Path(temp))
         for confirmed in (False, True):
             verify(driver, Path(temp) / str(confirmed), confirmed)
         verify(driver, Path(temp) / "saved", True, cached=True)

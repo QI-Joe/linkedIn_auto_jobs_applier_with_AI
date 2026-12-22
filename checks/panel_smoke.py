@@ -1,19 +1,24 @@
 """只打开本机 data: 页面，把两站从列表到回执的模拟流程写进临时库。"""
 from contextlib import nullcontext
 from pathlib import Path
+from threading import Thread
 from tempfile import TemporaryDirectory
 from unittest.mock import PropertyMock, patch
 from urllib.parse import quote
 
 from selenium import webdriver
 from selenium.webdriver.remote.webdriver import WebDriver
+from selenium.webdriver.common.by import By
+from selenium.webdriver.support.ui import WebDriverWait
 
 from checks.browser_smoke import LINKEDIN_SAVED
 from src.live_cli import _resolve_chrome_service
 from src.panel import pipeline
 from src.panel.config import Plan
 from src.panel.screening import Decision
-from src.panel.runner import Task
+from src.panel.runner import Engine, Task
+from src.panel.server import Server
+from src.utils.job import Job
 from src.preparation.history import JobHistory
 from src.preparation.materials import digest
 from src.utils.strings import DOCUMENT_STYLE
@@ -112,22 +117,63 @@ def verify(driver: WebDriver, temp: Path, platform: str) -> None:
          patch("src.panel.models.Screen.evaluate", return_value=Decision(9, "技能匹配", "engineering", "Software")), \
          patch("src.panel.models.Screen.__init__", return_value=None), \
          patch("src.utils.coverLetter.CoverLetterPDF.__init__", pdf_dir), \
+         patch.object(task, "confirm_submission", return_value=True) as confirm, \
          patch("src.panel.apply.load_answers", return_value={"Years?":"1","Language?":"English","Can you start?":"Yes"}), \
          patch("src.linkedin.resume_cache.remote_digest", side_effect=lambda d, row: (
              checksum if "Resume.pdf" in row.text else "different")):
+        # 用本地模拟页验证 Chrome 截图能力及只读接口，不保存图像。
+        if platform == "linkedin":
+            local_page("https://www.linkedin.com/jobs/view/42/")
+            task.preview.poll()
+            task.preview.capture(driver, "test")
+            assert task.preview.poll()["image"].startswith("/9j/")
+            task.preview.clear()
         pipeline.cycle(task)
+    assert confirm.call_count == int(platform == "linkedin")
     assert task.counts["sent"] == 1, task.snapshot()
     key = "123" if platform == "jobsdb" else "42"
     assert history.get(platform, key).apply_method == "Applied"
 
 
+def verify_decision_ui(driver: WebDriver) -> None:
+    results = []
+
+    def simulate(task: Task) -> None:
+        for key in ("111", "222"):
+            job = Job("Demo", "Example", "Hong Kong", "", "Easy Apply", "linkedin",
+                      platform_specific_data={"job_id": key})
+            results.append(task.confirm_submission(job, "AI", task.check))
+
+    engine = Engine(simulate)
+    with Server(engine, 0) as server:
+        Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            driver.get(f"http://127.0.0.1:{server.server_port}/")
+            wait = WebDriverWait(driver, 10)
+            wait.until(lambda d: d.find_element(By.ID, "start").is_enabled())
+            assert len(driver.find_element(By.ID, "keywords").get_attribute("value").splitlines()) == 3
+            engine.command("start", dict(platform="linkedin", keywords=["AI"], hours=1, target=2, submit=True))
+            for key, action in [("111", "decline"), ("222", "approve")]:
+                wait.until(lambda d: key in d.find_element(By.ID, "candidateJob").text)
+                driver.find_element(By.ID, action).click()
+            wait.until(lambda d: engine.status()["state"] == "done")
+            assert results == [False, True]
+        finally:
+            if engine.task:
+                engine.task.stop()
+                engine.task.thread.join(3)
+            server.shutdown()
+
+
 def main() -> None:
     options = webdriver.ChromeOptions()
     for flag in ("--headless=new", "--disable-background-networking", "--disable-sync", "--no-first-run",
-                 "--host-resolver-rules=MAP * ~NOTFOUND"):
+                 "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"):
         options.add_argument(flag)
     with TemporaryDirectory(dir="log") as folder, webdriver.Chrome(
             service=_resolve_chrome_service(), options=options) as driver:
+        verify_decision_ui(driver)
+        print("approval UI local smoke OK")
         for site in ("jobsdb", "linkedin"):
             verify(driver, Path(folder).resolve(), site)
             print(site, "local smoke OK")

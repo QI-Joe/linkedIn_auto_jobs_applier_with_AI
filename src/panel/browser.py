@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 import re
 import subprocess
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import urlsplit
 
 from lxml import html
 from selenium import webdriver
@@ -14,7 +14,7 @@ from inspect_job_snapshot import parse_listing
 from src.jobsdb.preparation import parse_detail
 from src.jobsdb.scraper import already_applied, detail_panel
 from src.panel.runner import Pause, Task
-from src.panel.search import address
+from src.panel.search import address, same_search
 from src.utils.job import Job
 
 
@@ -81,13 +81,17 @@ def last_page(markup: str) -> bool:
 
 def listing(driver: WebDriver, task: Task, page: int) -> Listing:
     site = task.plan.platform
-    driver.get(address(task.plan, task.keyword, page))
+    target = address(task.plan, task.keyword, page)
+    driver.get(target)
     previous = None
 
     def ready(browser: WebDriver) -> Listing | None:
         nonlocal previous
         task.check()
         text = inspect_page(browser, site)
+        if site == "linkedin" and not same_search(target, browser.current_url):
+            previous = None
+            return None
         # 旧 DOM 或加载中的空占位不能被当成末页。等待卡片身份和申请状态稳定。
         if not browser.execute_script("""return document.readyState === 'complete' &&
             !document.querySelector('main[aria-busy="true"], [componentkey="SearchResultsMainContent"][aria-busy="true"]')"""):
@@ -137,7 +141,7 @@ def detail(driver: WebDriver, task: Task, page: int, card: Job) -> Job | None:
                 if already_applied(node):
                     job.apply_method = "Applied"
             else:
-                if parse_qs(current.query).get("currentJobId") != [key]:
+                if not same_search(url, browser.current_url):
                     return None
                 jobs = parse_listing(browser.current_url, browser.page_source)
                 job = next((j for j in jobs if j.get_platform_data("job_id") == key), None)

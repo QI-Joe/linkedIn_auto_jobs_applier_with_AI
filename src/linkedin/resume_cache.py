@@ -1,4 +1,6 @@
 """只在领英本页核验已存简历。文件内容和下载地址均不写入日志或磁盘。"""
+from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
 
 from selenium.webdriver.common.by import By
@@ -55,3 +57,58 @@ def select_saved(driver: WebDriver, dialog: WebElement, source: Path, checksum: 
         WebDriverWait(driver, 6).until(selected)
         return name
     return ""
+
+
+def upload_notice(driver: WebDriver) -> bool:
+    notices = driver.find_elements(By.CSS_SELECTOR, '[role="alert"],[role="status"]')
+    return any(node.is_displayed() and node.text.strip().rstrip(".!") == "Resume uploaded successfully"
+               for node in notices)
+
+
+def existing_links(rows: list[tuple[str, WebElement, WebElement]], name: str) -> frozenset[str]:
+    # 只在本次弹窗内比较同名旧卡片的链接，不写入日志或磁盘。
+    links = set()
+    for filename, _, row in rows:
+        if filename != name:
+            continue
+        anchors = row.find_elements(By.CSS_SELECTOR, "a[href]")
+        if len(anchors) == 1 and (url := anchors[0].get_attribute("href")):
+            links.add(url)
+    return frozenset(links)
+
+
+@dataclass
+class FreshUpload:
+    """只在一次 send_keys 前后使用，不能作为下次复用简历的凭据。"""
+    name: str
+    before: Counter[str]
+    previous_notice: bool
+    old_links: frozenset[str] = frozenset()
+    notified: bool = False
+    reason: str = "未看到上传后的简历卡片"
+
+    def observe(self, driver: WebDriver) -> None:
+        # 通知可能在卡片或按钮重新渲染之前就消失。
+        current = upload_notice(driver)
+        if current and not self.previous_notice:
+            self.notified = True
+        self.previous_notice = current
+
+    def matches(self, driver: WebDriver, dialog: WebElement, checksum: str) -> bool:
+        rows = resume_rows(dialog)
+        selected = [item for item in rows if item[1].is_selected()]
+        if len(selected) != 1 or selected[0][0] != self.name or not selected[0][1].is_enabled():
+            self.reason = "未唯一选中新上传的简历"
+            return False
+        row = selected[0][2]
+        if row.find_elements(By.CSS_SELECTOR, "a[href]"):
+            self.reason = "新卡片的文件内容与本地版本不符或下载无法核验"
+            return remote_digest(driver, row) == checksum
+        # 没有下载链接时，同名旧卡片不能凭文件名放行。
+        if (Counter(name for name, _, _ in rows) != self.before + Counter([self.name])
+                or len(self.old_links) != self.before[self.name]
+                or existing_links(rows, self.name) != self.old_links):
+            self.reason = "未能区分新增简历与已有卡片"
+            return False
+        self.reason = "缺少本次上传成功提示"
+        return self.notified

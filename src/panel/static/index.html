@@ -20,8 +20,8 @@
       <form id="form">
         <fieldset id="settings">
           <div class="tabs">
-            <button type="button" data-site="jobsdb" aria-pressed="true"><i class="j">J</i>JobsDB</button>
-            <button type="button" data-site="linkedin" aria-pressed="false"><i class="l">in</i>LinkedIn</button>
+            <button type="button" data-site="jobsdb" aria-pressed="false"><i class="j">J</i>JobsDB</button>
+            <button type="button" data-site="linkedin" aria-pressed="true"><i class="l">in</i>LinkedIn</button>
           </div>
           <label for="keywords">关键词队列 <span>每行一个，按顺序搜索</span></label>
           <textarea id="keywords" rows="3" required spellcheck="false">AI engineering
@@ -41,7 +41,7 @@ software engineering</textarea>
           <button class="primary" id="start" disabled>开始筛选</button>
         </fieldset>
       </form>
-      <p class="hint" id="hint">两个平台共用一个浏览器配置，同一时间运行一项任务。</p>
+      <p class="hint" id="hint">两个平台共用一个浏览器配置。LinkedIn 技术题可将题干、选项和项目摘要发给所选模型，薪资题在本机回答。</p>
     </section>
     <div class="right">
       <section class="progress">
@@ -62,6 +62,18 @@ software engineering</textarea>
         <p id="result" role="status" hidden></p>
         <div class="controls"><button id="resume" hidden>恢复任务</button><button id="stop" hidden>停止任务</button></div>
       </section>
+      <section class="card" id="approval" hidden>
+        <h2>确认这一份 LinkedIn 申请</h2>
+        <p id="candidateJob"></p>
+        <p class="hint">可展开下方窗口核对审阅页。5 分钟内未确认会跳过，关闭网页不会自动同意。</p>
+        <div class="controls"><button id="decline">跳过此岗位</button><button id="approve">确认提交这一份</button></div>
+      </section>
+      <details class="card" id="preview">
+        <summary>查看投递窗口 · 只读</summary>
+        <p class="hint">展开后按步骤显示专用浏览器画面，可能含联系方式和简历。仅本机预览，收起即清除。</p>
+        <p id="frameInfo" role="status">启动任务后可查看</p>
+        <img id="frame" alt="专用浏览器最近一步画面" hidden>
+      </details>
       <section class="card activity" id="followups" hidden>
         <div class="heading"><h2>需跟进</h2><span id="followCount"></span></div>
         <ol id="followList"></ol>

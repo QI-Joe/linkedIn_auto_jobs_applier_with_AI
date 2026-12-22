@@ -1,9 +1,13 @@
 """仅按岗位专属的确认表填写标准控件，未知问题交给人工。"""
 from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+import re
 import json
 import unicodedata
 from pathlib import Path
 
+from selenium.common.exceptions import ElementNotInteractableException, ElementClickInterceptedException, NoSuchElementException
 from selenium.webdriver.common.by import By
 from selenium.webdriver.remote.webelement import WebElement
 from selenium.webdriver.support.ui import Select
@@ -14,135 +18,320 @@ def plain_text(value: str) -> bool:
     return bool(value.strip()) and value.isprintable() and all(unicodedata.category(c) != "Co" for c in value)
 
 
-def load_answers(path: Path | None, job_id: str) -> dict[str, str]:
+Answer = str | list[str]
+
+
+class ConfirmedAnswers(dict[str, Answer]):
+    """只查本岗位由用户确认的答案，不将站点预填和模型生成结果升级为用户确认。"""
+    def __init__(self, values: dict, metadata: dict, path: Path) -> None:
+        super().__init__(values)
+        self.metadata = metadata
+        self.modified = path.stat().st_mtime
+        dependencies = [path.parent / "preferences.json", path.parent.parent / "backup.yaml",
+                        path.parent.parent / "plain_text_resume.yaml", path.parent.parent / "panel_answers.json"]
+        self.updated = max((p.stat().st_mtime for p in dependencies if p.exists()), default=0)
+
+    def lookup(self, title: str, kind: str, options: list[str]) -> Answer | None:
+        value = self.get(title)
+        if value is None:
+            return None
+        entry = self.metadata.get(title)
+        if entry is None:
+            # 无版本的历史答案不可覆盖后来的个人设置，也不能凭文本猜多选或时效敏感事实。
+            if isinstance(value, list) or re.search(
+                    r"salary|current|visa|sponsor|authori[sz]|permit|eligib|years?|months?|employ|"
+                    r"language|fluent|proficiency|薪|签证|簽證|年资|年資|目前|语言|語言", title, re.I):
+                return None
+            stamp = datetime.fromtimestamp(self.modified, timezone.utc)
+        else:
+            if not isinstance(entry, dict) or entry.get("source") != "user" or entry.get("kind") != kind:
+                return None
+            originals = entry.get("options", [])
+            if not isinstance(originals, list) or not all(isinstance(o, str) for o in originals):
+                return None
+            if sorted(originals) != sorted(options):
+                return None
+            try:
+                stamp = datetime.fromisoformat(entry["confirmed_at"])
+            except (KeyError, TypeError, ValueError):
+                return None
+        if stamp.tzinfo is None or stamp.timestamp() < self.updated:
+            return None
+        age = datetime.now(timezone.utc) - stamp
+        return value if timedelta() <= age <= timedelta(days=30) else None
+
+
+def load_answers(path: Path | None, job_id: str) -> dict[str, Answer]:
     if path is None:
         return {}
     data = json.loads(path.read_text(encoding="utf-8-sig"))
     if not isinstance(data, dict) or data.get("platform") != "linkedin" or data.get("job_id") != job_id:
         raise ValueError("确认表的平台或职位 ID 不一致")
     answers = data.get("answers")
-    if not isinstance(answers, dict) or not all(
-        isinstance(k, str) and k.strip() and isinstance(v, str) and plain_text(v)
-        for k, v in answers.items()
-    ):
-        raise ValueError("请以准确题干和非空单行文字提供已确认答案")
-    return answers
+    metadata = data.get("metadata", {})
+    if not isinstance(answers, dict) or not isinstance(metadata, dict):
+        raise ValueError("确认表答案或版本信息无效")
+    for title, value in answers.items():
+        items = value if isinstance(value, list) else [value]
+        if not title.strip() or not items or not all(isinstance(i, str) and plain_text(i) for i in items):
+            raise ValueError("请以准确题干和非空单行文字提供已确认答案")
+    return ConfirmedAnswers(answers, metadata, path)
 
 
 def label_for(container: WebElement, field: WebElement) -> WebElement | None:
     key = field.get_attribute("id")
     labels = [el for el in container.find_elements(By.TAG_NAME, "label")
               if key and el.get_attribute("for") == key and el.is_displayed()]
+    if not labels:
+        # 支持 label 包裹 input，限制到同一分组的一个可见标签。
+        labels = [el for el in container.find_elements(By.TAG_NAME, "label")
+                  if not el.get_attribute("for") and el.is_displayed()
+                  and el.find_elements(By.CSS_SELECTOR, "input,select,textarea") == [field]]
     return labels[0] if len(labels) == 1 else None
+
+
+def field_prompt(dialog: WebElement, field: WebElement) -> str:
+    # 新版表单也使用 aria-labelledby 指向同一弹窗中的题干。
+    references = (field.get_attribute("aria-labelledby") or "").split()
+    if references:
+        nodes = dialog.find_elements(By.CSS_SELECTOR, "[id]")
+        parts = []
+        for key in references:
+            found = [node for node in nodes if node.get_attribute("id") == key]
+            if len(found) != 1 or not found[0].is_displayed() or not found[0].text.strip():
+                return ""
+            parts.append(found[0].text.strip())
+        return " ".join(parts)
+    label = label_for(dialog, field)
+    if label:
+        return label.text.strip().rstrip("*").strip()
+    return (field.get_attribute("aria-label") or field.accessible_name or "").strip().rstrip("*").strip()
+
+
+def question_titles(dialog: WebElement) -> list[str]:
+    """只回报显式题干，不使用输入值、选中项或整个弹窗正文。"""
+    titles = []
+    for node in dialog.find_elements(By.CSS_SELECTOR, 'legend,label[for],input[aria-label],textarea[aria-label],select[aria-label]'):
+        if not node.is_displayed():
+            continue
+        if node.tag_name == "label":
+            target = node.get_attribute("for")
+            controls = dialog.find_elements(By.CSS_SELECTOR, 'input[type=radio],input[type=checkbox]')
+            if any(el.get_attribute("id") == target for el in controls):
+                continue
+        text = node.text if node.tag_name in {"label", "legend"} else node.get_attribute("aria-label")
+        title = " ".join((text or "").split()).rstrip("*")[:120]
+        if title and title not in titles and "@" not in title:
+            titles.append(title)
+    return titles[:8]
 
 
 Resolver = Callable[[str, list[str], str], str | list[str] | None]
 
 
-def complete_step(dialog: WebElement, answers: dict[str, str], resume: bool,
-                  resolver: Resolver | None = None) -> bool:
-    """先核实整页有唯一答案才填写。不改联系方式、勾选声明或猜测问题。"""
+@dataclass
+class Question:
+    title: str
+    kind: str
+    field: WebElement
+    options: list[str]
+    controls: list[tuple[WebElement, WebElement]]
+
+    def current(self) -> Answer:
+        if self.kind in {"radio", "checkbox"}:
+            selected = [name for name, (control, _) in zip(self.options, self.controls) if control.is_selected()]
+            return selected if self.kind == "checkbox" else (selected[0] if len(selected) == 1 else "")
+        if self.kind == "select":
+            return Select(self.field).first_selected_option.text.strip()
+        return self.field.get_attribute("value") or ""
+
+    def valid(self, answer: Answer | None) -> bool:
+        if self.kind == "checkbox":
+            if not isinstance(answer, list) or not answer or not all(isinstance(x, str) for x in answer):
+                return False
+            if "programming language" in self.title.casefold():
+                names = {re.sub(r" (beginner|intermediate|advanced|expert)$", "", a.casefold()) for a in answer}
+                if len(names) != len(answer):
+                    return False
+            if len(set(answer)) != len(answer) or not set(answer).issubset(self.options):
+                return False
+            limit = re.search(r"(?:up to|at most|max(?:imum)?(?: of)?|最多选?择?)\s*(\d+)", self.title, re.I)
+            return not limit or len(answer) <= int(limit[1])
+        if not isinstance(answer, str) or not plain_text(answer):
+            return False
+        if self.kind in {"select", "radio"}:
+            return self.options.count(answer) == 1 and not re.fullmatch(
+                r"select (?:an? )?option|please select|请选择|請選擇", answer, re.I)
+        if self.kind == "number" or re.search(r"monthly salary|how many years|^years\??$|月薪|多少年", self.title, re.I):
+            if not re.fullmatch(r"\d+(?:\.\d+)?", answer):
+                return False
+        limit = self.field.get_attribute("maxlength")
+        return not limit or not limit.isdigit() or len(answer) <= int(limit)
+
+    def write(self, answer: Answer) -> bool:
+        if self.kind == "checkbox":
+            assert isinstance(answer, list)
+            # 先取消过期选项，避免中途超出最多可选数量。
+            for wanted in (False, True):
+                for name, (control, label) in zip(self.options, self.controls):
+                    if (name in answer) == wanted and control.is_selected() != wanted:
+                        label.click()
+            return set(self.current()) == set(answer)
+        if self.current() == answer:
+            return True
+        if self.kind == "radio":
+            self.controls[self.options.index(answer)][1].click()
+        elif self.kind == "select":
+            Select(self.field).select_by_visible_text(answer)
+        else:
+            self.field.clear()
+            self.field.send_keys(answer)
+        return self.current() == answer
+
+
+def clean(text: str) -> str:
+    return " ".join(text.split()).rstrip("*").strip()
+
+
+def group_title(dialog: WebElement, group: WebElement, names: set[str], size: int) -> str:
+    legends = group.find_elements(By.XPATH, "./legend")
+    if legends:
+        return clean(legends[0].text) if len(legends) == 1 else ""
+    if group.get_attribute("aria-labelledby") or group.get_attribute("aria-label"):
+        return clean(field_prompt(dialog, group))
+    # 新版把题干放在题组前的段落，可能重复在每个选项的 aria-label 上。
+    nodes = group.find_elements(By.XPATH, "./preceding-sibling::*[1][self::p] | ./p[1]")
+    if not nodes:
+        nodes = group.find_elements(By.XPATH, "../preceding-sibling::*[1][self::p]")
+    titles = {clean(n.text) for n in nodes if n.is_displayed() and clean(n.text)}
+    if len(names) == 1 and "" not in names and size > 1:
+        titles.update(names)
+    return titles.pop() if len(titles) == 1 else ""
+
+
+# 一次快照读取整组。选项文字只能来自这个控件的标签或仅含该控件的行。
+# 部分站点的 input.value 恒为 on，aria-label 又是整道题，二者都不能用作选项。
+OPTION_ROWS = """
+const group = arguments[0], kind = arguments[1];
+const selector = 'input[type=radio],input[type=checkbox]';
+return Array.from(group.querySelectorAll(selector), f => {
+    const labels = Array.from(f.labels || []).filter(l => group.contains(l));
+    if (f.type !== kind || f.matches(':disabled') || labels.length !== 1) return null;
+    const label = labels[0];
+    let text = label.innerText.trim();
+    const rect = label.getBoundingClientRect();
+    const target = rect.width && rect.height ? label : f;
+    for (let row = f.parentElement; !text && row && row !== group; row = row.parentElement) {
+        if (row.querySelectorAll('input,textarea,select').length !== 1) break;
+        text = row.innerText.trim();
+    }
+    return [f, target, text, f.getAttribute("aria-label") || ""];
+});
+"""
+
+
+def read_question(dialog: WebElement, field: WebElement, kind: str) -> Question:
+    if not field.is_enabled():
+        raise ValueError("字段不可编辑")
+    if kind in {"radio", "checkbox"}:
+        groups = field.find_elements(By.XPATH, './ancestor::*[self::fieldset or @role="radiogroup" or @role="group"][1]')
+        if not groups:
+            raise ValueError("没有独立选项组")
+        group = groups[0]
+        rows = group.parent.execute_script(OPTION_ROWS, group, kind)
+        if not rows or not all(rows):
+            raise ValueError("题组控件不一致或没有唯一标签")
+        title = group_title(dialog, group, {clean(row[3]) for row in rows}, len(rows))
+        if kind == "checkbox" and len(rows) == 1:
+            raise ValueError("单独勾选或声明需人工确认")
+        controls = [(row[0], row[1]) for row in rows]
+        labels = [" ".join(row[2].split()) for row in rows]
+        return Question(title, kind, field, labels, controls)
+    if kind not in {"select-one", "text", "number", "textarea"}:
+        raise ValueError("不支持的输入控件")
+    title = clean(field_prompt(dialog, field))
+    options = []
+    if kind == "select-one":
+        kind = "select"
+        options = field.parent.execute_script("""
+            return Array.from(arguments[0].options).filter(o => !o.matches(':disabled'))
+                .map(o => o.text.trim()).filter(Boolean)
+        """, field)
+    return Question(title, kind, field, options, [])
+
+
+def contact_ready(dialog: WebElement, fields: list[WebElement], types: list[str]) -> bool:
+    if types.count("tel") != 1 or types.count("select-one") > 2:
+        return False
+    for field, kind in zip(fields, types):
+        if kind == "text":
+            title = clean(re.sub(r"\s*\(optional\)$", "", field_prompt(dialog, field), flags=re.I))
+            if not re.fullmatch(r"(first|middle|last|full|given|family) name|city(?: of residence)?|location(?: \(city\))?", title, re.I):
+                return False
+            if not field.get_attribute("required") and field.get_attribute("aria-required") != "true" and (
+                    re.match(r"middle|city|location", title, re.I)):
+                continue
+        elif kind not in {"tel", "select-one", "email"}:
+            return False
+        if not (field.get_attribute("value") or "").strip():
+            return False
+    return True
+
+
+def complete_step(dialog: WebElement, answers: dict[str, Answer], resume: bool,
+                  resolver: Resolver | None = None, issues: list[str] | None = None) -> bool:
+    """整页识别、整页决策、最后才写入并回读，任何未知必填项都阻止 Next。"""
+    errors = issues if issues is not None else []
     fields = dialog.find_elements(By.CSS_SELECTOR, 'input:not([type=hidden]):not([type=file]),select,textarea')
-    if not fields:
-        return True
-    types = [field.get_attribute("type") for field in fields]
-    if "tel" in types:
-        return (types.count("tel") == 1 and types.count("select-one") <= 2
-                and all(t in {"tel", "select-one", "email"} for t in types)
-                and all(field.get_attribute("value") for field in fields))
     if resume:
-        # 简历卡片的单选按钮由附件核验器单独处理。
         from src.linkedin.scraper import resume_rows
         radios = [r for _, r, _ in resume_rows(dialog)]
         return all(field in radios for field in fields)
-
-    answers = dict(answers)
-    planned = {}
-    for field, kind in zip(fields, types):
-        if not field.is_enabled():
-            return False
-        if kind in {"radio", "checkbox"}:
-            groups = field.find_elements(By.XPATH, "./ancestor::fieldset[1]")
-            if not groups:
-                return False
-            legends = groups[0].find_elements(By.XPATH, "./legend")
-            if len(legends) != 1:
-                return False
-            prompt = legends[0].text.strip()
-            choice = label_for(groups[0], field)
-            if not choice:
-                return False
-            # 每组只处理一次。重复题干和重复选项均拒绝。
-            radios = groups[0].find_elements(By.CSS_SELECTOR, f'input[type="{kind}"]')
-            if not radios:
-                return False
-            if field != radios[0]:
-                continue
-            options = [(r, label_for(groups[0], r)) for r in radios]
-            if kind == "checkbox":
-                if not resolver or prompt in answers or prompt in planned or any(not label for _, label in options):
-                    return False
-                labels = [label.text.strip() for _, label in options]
-                selected = resolver(prompt, labels, kind)
-                if not isinstance(selected, list) or not selected or len(set(labels)) != len(labels):
-                    return False
-                if not set(selected).issubset(labels):
-                    return False
-                planned[prompt] = (kind, options, selected)
-                continue
-            if prompt not in answers and resolver:
-                value = resolver(prompt, [label.text.strip() for _, label in options if label], "radio")
-                if isinstance(value, str):
-                    answers[prompt] = value
-            if prompt not in answers:
-                return False
-            matches = [(r, label) for r, label in options if label and label.text.strip() == answers[prompt]]
-            if len(matches) != 1:
-                return False
-            field, target = matches[0]
-        elif kind in {"select-one", "text", "number", "textarea"}:
-            label = label_for(dialog, field)
-            if not label:
-                return False
-            prompt = label.text.strip()
-            if prompt not in answers and resolver and kind in {"select-one", "number"}:
-                choices = [o.text.strip() for o in Select(field).options if o.is_enabled()] if kind == "select-one" else []
-                value = resolver(prompt, choices, "select" if kind == "select-one" else "number")
-                if isinstance(value, str):
-                    answers[prompt] = value
-            if prompt not in answers:
-                return False
-            target = None
-            if kind == "select-one":
-                matches = [o for o in Select(field).options if o.text.strip() == answers[prompt] and o.is_enabled()]
-                if len(matches) != 1:
-                    return False
-                target = matches[0]
+    if not fields:
+        errors.append("未发现可识别控件")
+        return False
+    types = [field.get_attribute("type") for field in fields]
+    if "tel" in types:
+        return contact_ready(dialog, fields, types)
+    questions: dict[str, Question] = {}
+    processed = []
+    for index, (field, kind) in enumerate(zip(fields, types), 1):
+        if field in processed:
+            continue
+        try:
+            q = read_question(dialog, field, kind)
+        except ValueError as exc:
+            errors.append(f"控件 {index} · {kind} · {exc}")
+            continue
+        processed.extend(c for c, _ in q.controls)
+        if not q.title or q.title in questions:
+            errors.append(f"控件 {index} · {kind} · 题干缺失或重复")
+        elif "" in q.options or len(set(q.options)) != len(q.options):
+            errors.append(f"控件 {index} · 选项缺失或重复")
         else:
-            return False
-        if prompt in planned:
-            return False
-        planned[prompt] = (kind, field, target)
-    for prompt, (kind, field, target) in planned.items():
-        if kind == "checkbox":
-            for control, label in field:
-                wanted = label.text.strip() in target
-                if control.is_selected() != wanted:
-                    label.click()
-                if control.is_selected() != wanted:
-                    return False
-        elif kind == "radio":
-            if not field.is_selected():
-                target.click()
-            if not field.is_selected():
-                return False
-        elif kind == "select-one":
-            target.click()
-            if not target.is_selected():
-                return False
+            questions[q.title] = q
+    if errors:
+        return False
+    planned = []
+    for title, q in questions.items():
+        value = (answers.lookup(title, q.kind, q.options) if isinstance(answers, ConfirmedAnswers)
+                 else answers.get(title))
+        if value is None and resolver:
+            value = resolver(title, q.options, q.kind)
+        if not q.valid(value):
+            problem = "缺少可核实的答案" if value is None else "选项、格式或长度不匹配"
+            errors.append(f"{q.kind} · {title[:120]} · {problem}")
         else:
-            field.clear()
-            field.send_keys(answers[prompt])
-            if field.get_attribute("value") != answers[prompt]:
-                return False
-    return True
+            planned.append((q, value))
+    if errors:
+        return False
+    for q, value in planned:
+        try:
+            verified = q.write(value)
+        except (ElementNotInteractableException, ElementClickInterceptedException, NoSuchElementException):
+            errors.append(f"{q.kind} · {q.title[:120]} · 选项缺失或无法交互，未重复点击")
+            return False
+        if not verified:
+            errors.append(f"{q.kind} · {q.title[:120]} · 写入后回读不一致")
+            return False
+    return bool(planned)

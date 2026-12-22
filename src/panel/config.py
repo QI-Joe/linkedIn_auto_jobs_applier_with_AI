@@ -31,8 +31,8 @@ class Plan:
             raise ValueError("请选择平台支持的时间范围")
         if not isinstance(model, str) or model not in MODELS or type(submit) is not bool:
             raise ValueError("模型或提交模式无效")
-        # 只改变 JobsDB 的默认模式，LinkedIn 保持原有的无头配置。
-        headless = data.get("headless", site != "jobsdb")
+        # 不自动打开外部窗口；需要处理登录或验证时由用户显式选有头。
+        headless = data.get("headless", True)
         if type(headless) is not bool:
             raise ValueError("浏览器模式无效")
         if type(target) is not int or not 1 <= target <= DAILY_LIMIT:

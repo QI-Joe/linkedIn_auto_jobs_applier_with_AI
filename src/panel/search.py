@@ -1,7 +1,7 @@
-"""构造香港搜索地址。职位时间只看平台卡片，不从正文猜测。"""
+"""构造香港搜索地址，只核对卡片和已确认的详情头部时间。"""
 from datetime import datetime, timedelta, timezone
 import re
-from urllib.parse import quote, urlencode
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 from src.panel.config import Plan
 
@@ -10,11 +10,25 @@ def address(plan: Plan, keyword: str, page: int, selected: str = "") -> str:
     if plan.platform == "jobsdb":
         slug = quote("-".join(keyword.lower().split()), safe="")
         return f"https://hk.jobsdb.com/{slug}-jobs?daterange={plan.hours // 24}&page={page}"
+    # 使用平台预设的上一级范围，再按任务实际时长核实发布日期。
+    window = {1: 24, 336: 720}.get(plan.hours, plan.hours)
     query = dict(keywords=keyword, location="Hong Kong", f_AL="true", sortBy="DD",
-                 f_TPR=f"r{plan.hours * 3600}", start=str(25 * (page - 1)))
+                 f_TPR=f"r{window * 3600}", start=str(25 * (page - 1)))
     if selected:
         query["currentJobId"] = selected
     return "https://www.linkedin.com/jobs/search-results/?" + urlencode(query)
+
+
+def same_search(expected: str, actual: str) -> bool:
+    """允许平台自动选中首条及附加追踪参数，拒绝落在其他关键词或分页。"""
+    before, after = urlsplit(expected), urlsplit(actual)
+    if (after.scheme, after.netloc, after.path.rstrip("/")) != (before.scheme, before.netloc, before.path.rstrip("/")):
+        return False
+    params = parse_qs(after.query, keep_blank_values=True)
+    # 已登录的搜索页可能清掉默认 location，只放行省略，不接受换成其他地点。
+    params.setdefault("location", ["Hong Kong"])
+    return all(params.get(k, ["0"] if k == "start" else []) == v
+               for k, v in parse_qs(before.query).items())
 
 
 def expiry(label: str, hours: int, observed: datetime) -> datetime | None:

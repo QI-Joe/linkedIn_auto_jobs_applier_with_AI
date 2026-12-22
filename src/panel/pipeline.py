@@ -30,6 +30,10 @@ def process(task: Task, driver: WebDriver, db: JobHistory, screen: Screen,
     if key in task.seen:
         return
 
+    def defer(reason: str) -> None:
+        task.unverified[key] = (card, task.keyword, reason)
+        task.explain(card, Decision(None, reason + "，后续关键词可复核", "前置检查"))
+
     def skip(reason: str, source: Job = card) -> None:
         task.explain(source, Decision(None, reason, "前置检查"))
         if source.apply_method == "External":
@@ -46,24 +50,41 @@ def process(task: Task, driver: WebDriver, db: JobHistory, screen: Screen,
     # LinkedIn 可以忽略自定义秒数，不能仅凭 URL 判断时效。
     if plan.platform == "jobsdb" and "applied" in label.casefold():
         return skip("列表标记已投递")
-    if not deadline:
+    if not deadline and plan.platform == "jobsdb":
         return skip("发布时间不明确")
-    if deadline <= datetime.now(timezone.utc):
+    if deadline and deadline <= datetime.now(timezone.utc):
         return skip("超出发布时间范围")
     methods = {"Applied": "页面标记已投递", "External": "需要站外申请"}
     if card.apply_method in methods:
         return skip(methods[card.apply_method])
     if plan.platform == "linkedin" and card.apply_method != "Easy Apply":
-        return skip("列表未确认 Easy Apply")
+        return defer("列表未确认 Easy Apply")
+    previous = task.unverified.get(key)
+    if previous and previous[1] == task.keyword and not deadline and previous[0].apply_method == card.apply_method:
+        return
     check_budget(task, db)
     job = browser.detail(driver, task, page, card)
     if not job:
+        if plan.platform == "linkedin":
+            return defer("未能核实职位详情")
         return skip("未能核实职位详情")
+    task.preview.capture(driver, f"{key} · 职位详情")
     db.save([job], "browser-detail")
     if not onsite_eligible(job):
         expected = "Quick Apply" if plan.platform == "jobsdb" else "Easy Apply"
         reason = "站内申请链接未通过校验" if job.apply_method == expected else f"详情未确认 {expected}"
         return skip(methods.get(job.apply_method, reason), job)
+    if plan.platform == "linkedin":
+        details = expiry(job.get_platform_data("detail_time") or "", plan.hours, observed)
+        refreshed = expiry(job.date_posted or job.get_platform_data("card_text", ""), plan.hours, observed)
+        known = [stamp for stamp in (deadline, details, refreshed) if stamp]
+        if not known:
+            return defer("列表和详情均未确认发布时间")
+        deadline = min(known)
+        if deadline <= datetime.now(timezone.utc):
+            return skip("详情已超出发布时间范围", job)
+        if details:
+            task.note(f"{key} · 已复核详情发布时间")
     task.check()
     try:
         decision = screen.evaluate(job)
@@ -134,10 +155,11 @@ def cycle(task: Task) -> None:
                 task.note(f"正在检索 · {word} · 第 {page} 页")
                 observed = datetime.now(timezone.utc)
                 result = browser.listing(driver, task, page)
+                task.preview.capture(driver, f"搜索结果 · 第 {page} 页")
                 ids = {card.get_platform_data("job_id") for card in result.cards}
-                if not ids or ids.issubset(listed):
-                    reason = "无结果" if not ids else "翻页未发现新职位"
-                    task.note(f"{word} · {reason}，结束此关键词")
+                repeated = ids.issubset(listed)
+                if not ids:
+                    task.note(f"{word} · 无结果，结束此关键词")
                     break
                 listed.update(ids)
                 task.observe(ids)
@@ -147,6 +169,9 @@ def cycle(task: Task) -> None:
                     process(task, driver, db, screen, page, card, observed)
                     if task.complete():
                         return
+                if repeated:
+                    task.note(f"{word} · 翻页未发现新职位，结束此关键词")
+                    break
                 if result.last:
                     task.note(f"{word} · 已到最后一页")
                     break

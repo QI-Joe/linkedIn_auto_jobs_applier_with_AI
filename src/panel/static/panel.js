@@ -3,10 +3,10 @@ const $ = id => document.getElementById(id);
 const names = {jobsdb:"JobsDB", linkedin:"LinkedIn"};
 const states = {idle:"待启动", running:"运行中", paused:"已暂停",
                 stopping:"停止中", stopped:"已停止", done:"已结束"};
-let config, site = "jobsdb", last = {}, busy = false, closed = false, promptAction;
+let config, site = "linkedin", last = {}, busy = false, closed = false, promptAction;
 const drafts = {
-  jobsdb:{keywords:["AI engineering","software engineering"], hours:336, target:30, model:"deepseek", headless:false},
-  linkedin:{keywords:['"AI Engineer" OR "Machine Learning Engineer"', "software engineering"], hours:1, target:20, model:"deepseek", headless:true}
+  jobsdb:{keywords:["AI engineering","software engineering"], hours:336, target:30, model:"deepseek", headless:true},
+  linkedin:{keywords:["AI Engineer", "Machine Learning Engineer", "software engineering"], hours:1, target:20, model:"deepseek", headless:true}
 };
 function duration(n) {return n===1 ? "近 1 小时" : "近 "+ n/24 +" 天";}
 function readPlan() {
@@ -19,7 +19,7 @@ function loadPlan(platform, plan) {
   for(const tab of document.querySelectorAll("[data-site]")) tab.setAttribute("aria-pressed",tab.dataset.site===site);
   $("hours").replaceChildren(...config.hours[site].map(h=>new Option(duration(h),h)));
   $("keywords").value = plan.keywords.join("\n");
-  $("tip").textContent = site==="linkedin" ? '同一行可用 AND、OR、NOT 和英文引号。近 1 小时会复核卡片时间。' : "";
+  $("tip").textContent = site==="linkedin" ? '逐行搜索并去重。同一行可用 AND、OR、NOT 和引号。近 1 小时从近 24 小时中核实发布时间。' : "";
   for(const key of ["hours","model","target"]) $(key).value=plan[key];
   $("mode").value=plan.headless?"headless":"headed";
   $("submit").checked = !!plan.submit;
@@ -27,7 +27,10 @@ function loadPlan(platform, plan) {
 }
 function caption(){
   $("start").textContent = $("submit").checked ? "启动真实投递" : "开始筛选";
-  if(last.state==="idle") $("goal").textContent = "/ "+$("target").value;
+  if(!last.state || last.state==="idle"){
+    $("goal").textContent = "/ "+$("target").value;
+    $("unit").textContent = $("submit").checked ? "已提交" : "已匹配";
+  }
 }
 function render(s) {
   const active = ["running","paused","stopping"].includes(s.state);
@@ -42,6 +45,14 @@ function render(s) {
   $("stop").hidden = !active;
   $("stop").disabled = s.state==="stopping";
   $("resume").hidden = s.state!=="paused";
+  const pending=s.approval;
+  $("approval").hidden=!pending || s.state!=="running";
+  if(pending){
+    $("candidateJob").textContent=pending.title+" / "+pending.company+" · "+pending.job_id+" · 简历 "+pending.resume;
+    const decide=approve=>sync("decide",{id:s.id,token:pending.token,approve});
+    $("approve").onclick=()=>decide(true);
+    $("decline").onclick=()=>decide(false);
+  }
   const finished = {target:"已达标", exhausted:"职位已查完", quota:"今日额度已用完"};
   $("badge").textContent = finished[s.finish_reason] || states[s.state];
   $("result").hidden = s.state!=="done";
@@ -92,8 +103,35 @@ function render(s) {
     });
     $("events").replaceChildren(...rows);
   }
+  if(s.id!==last.id || s.state!=="running") clearFrame();
   last=s;
+  if($("preview").open && !document.hidden && s.state==="running") updateFrame();
 }
+let frameTicket=0;
+function clearFrame(message="启动任务后可查看"){
+  frameTicket++;
+  $("frame").hidden=true;
+  $("frame").removeAttribute("src");
+  $("frameInfo").textContent=message;
+}
+async function updateFrame(){
+  const id=last.id, ticket=++frameTicket;
+  if(last.state!=="running" || closed) return;
+  const view=$("preview").open && !document.hidden;
+  if(!view) clearFrame();
+  try{
+    const frame=await api("preview",{id,view});
+    if(ticket!==frameTicket || id!==last.id || !view || last.state!=="running") return;
+    if(!frame.image) return clearFrame("等待下一步画面…");
+    $("frameInfo").textContent=frame.time+" · "+frame.caption;
+    $("frame").src="data:image/jpeg;base64,"+frame.image;
+    $("frame").hidden=false;
+  }catch{
+    if(ticket===frameTicket) clearFrame("预览暂不可用，任务状态见运行记录");
+  }
+}
+$("preview").ontoggle=updateFrame;
+document.addEventListener("visibilitychange",()=>{if($("preview").open) updateFrame();});
 async function api(path, data) {
   const options=data ? {method:"POST",headers:{"Content-Type":"application/json","X-Panel":"local"},
                         body:JSON.stringify(data)} : {};
@@ -118,12 +156,13 @@ async function sync(action="status", data) {
     if(ticket!==sync.version) return;
     render(s);
     closed=action==="shutdown";
-    $("connection").textContent=closed?"服务已关闭":"本机在线";
+    $("connection").textContent=closed?"服务已关闭":"本机在线 · "+(config.build || "旧版服务，请重启");
     $("connection").className=closed?"":"on";
     if(closed) for(const input of document.querySelectorAll("button, fieldset")) input.disabled=true;
   } catch(e) {
     if(ticket!==sync.version) return;
     if(action==="status"){
+      clearFrame("连接中断");
       $("connection").textContent="连接中断";
       $("connection").className="";
       $("start").disabled=true;
@@ -157,7 +196,8 @@ $("form").onsubmit=e=>{
   const start=()=>sync("start",plan);
   if(!plan.submit) return start();
   ask("确认启动真实投递？",names[site]+(plan.headless?" · 无头":" · 有头")+" · "+duration(plan.hours)+" · 最多 "+plan.target+" 份\n"+
-    plan.keywords.join(" → ")+"\n\n会向雇主发送申请。首次使用的简历版本可能上传为 Resume.pdf。JobsDB 会另附带公司名的求职信。关闭网页后仍在后台运行。",start);
+    plan.keywords.join(" → ")+"\n\n首次使用的简历版本可能上传为 Resume.pdf。"+
+    (site==="linkedin"?"每份申请在审阅页等待你确认。":"JobsDB 会附带求职信并自动提交。")+"关闭网页后任务仍在后台运行。",start);
 };
 $("stop").onclick=()=>sync("stop",{id:last.id});
 $("resume").onclick=()=>sync("resume",{id:last.id});

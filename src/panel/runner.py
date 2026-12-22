@@ -6,9 +6,11 @@ from datetime import datetime
 import json
 from pathlib import Path
 from threading import Event, RLock, Thread
+from time import monotonic
 from uuid import uuid4
 
 from src.panel.screening import Decision
+from src.panel.preview import Preview
 from src.panel.config import MODELS, Plan
 from src.utils.job import Job
 
@@ -32,8 +34,12 @@ class Task:
         self.cycle = cycle
         self.lock = RLock()
         self.cancel = Event()
+        self.preview = Preview(plan.platform)
         self.state = "running"
         self.keyword = ""
+        self.approval: dict | None = None
+        self.decided = Event()
+        self.approved = False
         self.events = deque(maxlen=80)
         self.finish_reason = ""
         self.audit_path: Path | None = None
@@ -43,6 +49,7 @@ class Task:
         # 整页发现的岗位可能多于实际处理的岗位，提前达标时不能把剩余项算作跳过。
         self.found: set[str] = set()
         self.seen: set[str] = set()
+        self.unverified: dict[str, tuple[Job, str, str]] = {}
         self.thread = Thread(target=self.run, name="panel-runner")
 
     def snapshot(self) -> dict:
@@ -50,11 +57,42 @@ class Task:
             scores = [value for value in self.scores.values() if value.score is not None]
             return dict(id=self.id, plan=asdict(self.plan), state=self.state, keyword=self.keyword,
                         events=list(self.events), found=len(self.found), finish_reason=self.finish_reason,
+                        approval=self.approval,
                         scored=len(scores), passed=sum(item.passed for item in scores),
                         unscored=len(self.scores) - len(scores),
                         followups=list(self.followups.values()),
                         audit_file=str(self.audit_path) if self.audit_path else "",
                         **self.counts)
+
+    def confirm_submission(self, job: Job, resume: str, refresh: Callable[[], None]) -> bool:
+        """只对本次审阅有效，等待期间可停止，超时未确认则留给人工。"""
+        with self.lock:
+            self.check()
+            self.decided.clear()
+            self.approved = False
+            self.approval = dict(token=uuid4().hex, job_id=job.get_platform_data("job_id"),
+                                 company=job.company, title=job.title, resume=resume)
+            self.note("审阅完成，等待确认这份 LinkedIn 申请，5 分钟未确认将跳过")
+        try:
+            deadline = monotonic() + 300
+            while monotonic() < deadline:
+                self.check()
+                refresh()
+                if self.decided.wait(min(1, max(0, deadline - monotonic()))):
+                    self.check()
+                    return self.approved and monotonic() < deadline
+            return False
+        finally:
+            with self.lock:
+                self.approval = None
+
+    def decide(self, data: dict) -> None:
+        with self.lock:
+            if (not self.approval or self.state != "running" or self.decided.is_set()
+                    or data.get("token") != self.approval["token"] or type(data.get("approve")) is not bool):
+                raise ValueError("申请已变化，请刷新并重新核对")
+            self.approved = data["approve"]
+            self.decided.set()
 
     def note(self, message: str, kind: str = "info") -> None:
         with self.lock:
@@ -114,6 +152,14 @@ class Task:
         with self.lock:
             self.found.update(ids)
 
+    def finish_unverified(self) -> None:
+        # 延迟计数，后续关键词或详情补齐信息后同一岗位只入账一次。
+        for key, (job, _, reason) in self.unverified.items():
+            if key not in self.seen:
+                self.follow_up(job, reason)
+                self.record(key, "skipped")
+        self.unverified.clear()
+
     def record(self, key: str, result: str) -> None:
         """只有岗位得到明确处理结果才入账。暂停后可重新处理未完成的岗位。"""
         with self.lock:
@@ -146,6 +192,7 @@ class Task:
     def stop(self) -> None:
         with self.lock:
             self.cancel.set()
+            self.preview.clear()
             if self.state == "paused":
                 self.state = "stopped"
                 self.note("任务已停止")
@@ -169,6 +216,7 @@ class Task:
             self.note(f"正在启动专用 Chrome（{mode}模式）")
             # 一个启动指令只运行一轮。正常返回表示达标或所有关键词已处理完毕。
             self.cycle(self)
+            self.finish_unverified()
             self.check()
             end = "done"
             self.finish_reason = "target" if self.complete() else "exhausted"
@@ -188,6 +236,7 @@ class Task:
                 if self.cancel.is_set() and end == "paused":
                     self.note(message, "warn")
                     end, message = "stopped", "任务已停止"
+                self.preview.clear()
                 self.state = end
                 self.note(message, {"paused": "warn", "done": "ok"}.get(end, "info"))
 
@@ -202,6 +251,17 @@ class Engine:
     def status(self) -> dict:
         with self.lock:
             return self.task.snapshot() if self.task else {"state": "idle"}
+
+    def preview(self, data: dict) -> dict[str, str]:
+        with self.lock:
+            task = self.task
+            if not task or self.closing or data.get("id") != task.id:
+                return {}
+            with task.lock:
+                if task.state != "running" or data.get("view") is not True:
+                    task.preview.clear()
+                    return {}
+                return task.preview.poll()
 
     def command(self, action: str, data: dict) -> None:
         with self.lock:
@@ -219,6 +279,8 @@ class Engine:
                 self.closing = True
                 if self.task:
                     self.task.stop()
+            elif action == "decide" and self.task:
+                self.task.decide(data)
             elif action == "stop" and self.task:
                 self.task.stop()
             elif action == "resume" and self.task:

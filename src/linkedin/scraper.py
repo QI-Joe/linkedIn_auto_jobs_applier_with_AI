@@ -64,14 +64,18 @@ def step_key(dialog: WebElement, label: str) -> tuple[str, ...]:
     for node in dialog.find_elements(By.CSS_SELECTOR, "h2,h3,legend,label,[role=heading],[role=progressbar]"):
         if node.is_displayed():
             parts.append(node.get_attribute("aria-valuenow") or node.text.strip())
-    parts.extend(node.get_attribute("type") or node.tag_name
-                 for node in dialog.find_elements(By.CSS_SELECTOR, "input,select,textarea"))
+    for node in dialog.find_elements(By.CSS_SELECTOR, "input,select,textarea"):
+        parts.append(node.get_attribute("type") or node.tag_name)
+        if node.get_attribute("aria-labelledby") or node.get_attribute("aria-label"):
+            parts.append(node.accessible_name)
     return tuple(parts)
 
 
 def changed_step(driver: WebDriver, previous: tuple[str, ...]) -> bool:
     try:
         step = dialog_step(driver)
+        if step and invalid_message(step[0]):
+            raise InvalidAnswer("Invalid input")
         return bool(step and step_key(step[0], step[1]) != previous)
     except StaleElementReferenceException:
         return False
@@ -92,7 +96,18 @@ def resume_rows(dialog: WebElement) -> list[tuple[str, WebElement, WebElement]]:
     return rows
 
 
+class InvalidAnswer(ValueError):
+    """平台返回字段校验错误，等待或继续点击不会修正答案。"""
+
+
+def invalid_message(dialog: WebElement) -> bool:
+    # LinkedIn 有些数字题渲染为普通文本框，点 Review 后才显示纯文本错误。
+    return any(line.strip().casefold() == "invalid input" for line in dialog.text.splitlines())
+
+
 def needs_input(dialog: WebElement) -> bool:
+    if invalid_message(dialog):
+        return True
     controls = dialog.find_elements(By.CSS_SELECTOR, 'input:invalid, textarea:invalid, select:invalid, [aria-invalid="true"]')
     return any(c.is_displayed() and c.get_attribute("type") != "file" for c in controls)
 
@@ -112,6 +127,25 @@ def resume_input(dialog: WebElement) -> WebElement | None:
     if "resume" not in labels.lower() or "cover" in labels.lower() or not field.is_enabled():
         return None
     return field
+
+
+def skip_follow(dialog: WebElement, company: str) -> bool:
+    """不附带关注公司。仅取消本次申请中明确的 Follow 选项。"""
+    for control in dialog.find_elements(By.CSS_SELECTOR, 'input[type="checkbox"]'):
+        if not control.is_selected():
+            continue
+        name = " ".join(control.accessible_name.split()).casefold()
+        expected = " ".join(f"Follow {company} to stay up to date with their page".split()).casefold()
+        if name != expected:
+            return False
+        from src.linkedin.questions import label_for
+        target = label_for(dialog, control)
+        if target is None and not control.is_displayed():
+            return False
+        (target or control).click()
+        if control.is_selected():
+            return False
+    return True
 
 
 def sent_notice(driver: WebDriver) -> bool:

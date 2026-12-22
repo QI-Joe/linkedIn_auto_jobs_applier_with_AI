@@ -6,13 +6,19 @@ from src.panel import launcher
 
 
 class LauncherTests(unittest.TestCase):
-    def test_double_click_opens_existing_task_without_restarting(self) -> None:
+    def test_double_click_keeps_existing_task_without_external_browser(self) -> None:
         with patch("sys.argv", ["launcher"]), patch.object(launcher, "status", return_value={"state": "running"}), \
                 patch.object(launcher, "start") as start, patch.object(launcher, "request") as request, \
                 patch.object(launcher.webbrowser, "open") as show:
             self.assertEqual(launcher.main(), 0)
             start.assert_not_called()
             request.assert_not_called()
+            show.assert_not_called()
+
+    def test_explicit_external_browser(self) -> None:
+        with patch("sys.argv", ["launcher", "--open"]), patch.object(launcher, "status", return_value={"state": "idle"}), \
+                patch.object(launcher.webbrowser, "open") as show:
+            self.assertEqual(launcher.main(), 0)
             show.assert_called_once_with("http://127.0.0.1:8765/")
 
     def test_restart_only_when_safe(self) -> None:

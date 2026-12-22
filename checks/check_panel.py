@@ -44,7 +44,7 @@ class PanelTests(unittest.TestCase):
         keyword = '("AI Engineer" OR "ML Engineer") AND Python NOT Manager'
         query = parse_qs(urlsplit(address(li, keyword, 2)).query)
         self.assertEqual(query["keywords"], [keyword])
-        self.assertEqual(query["f_TPR"], ["r3600"])
+        self.assertEqual(query["f_TPR"], ["r86400"])
         self.assertEqual(query["start"], ["25"])
         self.assertEqual(li.model, "deepseek")
         for invalid in (dict(hours=1), dict(submit="true"), dict(target=True), dict(keywords=[]),
@@ -65,7 +65,7 @@ class PanelTests(unittest.TestCase):
     def test_browser_mode(self) -> None:
         from src.panel.browser import open_browser
 
-        self.assertFalse(Plan.parse(PLAN).headless)
+        self.assertTrue(Plan.parse(PLAN).headless)
         self.assertTrue(Plan.parse(dict(PLAN, platform="linkedin")).headless)
         with self.assertRaises(ValueError):
             Plan.parse(dict(PLAN, headless="false"))
@@ -125,7 +125,7 @@ class PanelTests(unittest.TestCase):
             send.return_value = "SUCCESS"
             task = Task(Plan.parse(PLAN), pipeline.cycle)
             pipeline.cycle(task)
-            launch.assert_called_once_with(headless=False)
+            launch.assert_called_once_with(headless=True)
             self.assertTrue(task.complete())
             self.assertEqual(task.keyword, "software engineering")
             self.assertEqual(task.counts["sent"], 2)
@@ -276,10 +276,53 @@ class PanelTests(unittest.TestCase):
         self.assertFalse(action_ready(MagicMock(), button, "Continue"))
         button.click.assert_not_called()
 
+    def test_preview_is_opt_in_private_and_task_scoped(self) -> None:
+        engine = Engine(MagicMock())
+        task = Task(Plan.parse(PLAN), engine.cycle)
+        engine.task = task
+        driver = MagicMock()
+        driver.current_url = "https://hk.jobsdb.com/job/123/apply"
+        driver.find_elements.return_value = []
+        driver.execute_cdp_cmd.return_value = {"data": "private-frame"}
+        view = dict(id=task.id, view=True)
+        capture = task.preview.capture
+        capture(driver, "off")
+        driver.execute_cdp_cmd.assert_not_called()
+        self.assertEqual(engine.preview(view), {})
+        capture(driver, "on")
+        self.assertEqual(engine.preview(view)["image"], "private-frame")
+        self.assertNotIn("private-frame", str(engine.status()))
+        self.assertEqual(engine.preview(dict(view, id="old")), {})
+        engine.preview(dict(view, view=False))
+        self.assertEqual(engine.preview(view), {})
+        driver.current_url = "https://hk.jobsdb.com/login"
+        capture(driver, "login")
+        driver.current_url = "https://other.example/job/123"
+        capture(driver, "off-site")
+        self.assertEqual(engine.preview(view), {})
+        driver.current_url = "https://hk.jobsdb.com/job/123"
+        driver.find_elements.return_value = [MagicMock()]
+        capture(driver, "password")
+        driver.execute_cdp_cmd.assert_called_once()
+        driver.find_elements.return_value = []
+        capture(driver, "new")
+        task.stop()
+        self.assertEqual(task.preview.frame, {})
+        self.assertEqual(engine.preview(view), {})
+
     def test_api_guards(self) -> None:
         with Server(Engine(MagicMock(side_effect=Pause("blocked"))), 0) as server:
             Thread(target=server.serve_forever, daemon=True).start()
             try:
+                for origin, expected in [("", 403), ("https://other.example", 403),
+                                         (f"http://127.0.0.1:{server.server_port}", 200)]:
+                    client = HTTPConnection("127.0.0.1", server.server_port, timeout=2)
+                    client.request("POST", "/api/preview", "{}", {"X-Panel": "local",
+                                   "Origin": origin, "Content-Type": "application/json"})
+                    response = client.getresponse()
+                    response.read()
+                    client.close()
+                    self.assertEqual(response.status, expected)
                 for extra, expected in [({}, 403), ({"X-Panel":"local","Origin":"https://example.org"}, 403),
                                         ({"X-Panel":"local","Host":"bad.test"}, 403), ({"X-Panel":"local"}, 200)]:
                     client = HTTPConnection("127.0.0.1", server.server_port, timeout=2)

@@ -1,4 +1,5 @@
 import json
+from collections import Counter
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,6 +8,7 @@ from unittest.mock import Mock, patch
 from pypdf import PdfWriter
 from selenium.common.exceptions import TimeoutException
 
+from src.linkedin.resume_cache import FreshUpload
 from src.linkedin.review import Package, review, submit
 from src.preparation.history import JobHistory
 from src.preparation.materials import digest
@@ -31,6 +33,7 @@ class LinkedInTests(unittest.TestCase):
                        "apply_method": "Easy Apply", "files": {"Resume.pdf": digest(self.resume)}}
         self.write_manifest()
         self.browser = Mock()
+        self.browser.find_elements.return_value = []
         self.browser.current_url = self.job.link
 
     def write_manifest(self) -> None:
@@ -56,6 +59,42 @@ class LinkedInTests(unittest.TestCase):
             self.assertEqual(submit(self.browser, self.history, self.job, button, 1), "UNKNOWN")
             self.assertEqual(submit(self.browser, self.history, self.job, button, 1), "SKIPPED")
         button.click.assert_called_once()
+
+    def test_linkless_upload_requires_fresh_success_and_unique_new_selection(self) -> None:
+        radio, card, old = Mock(), Mock(), Mock()
+        card.find_elements.return_value = []
+        old.is_selected.return_value = False
+        rows = [("old.pdf", old, Mock()), ("Resume.pdf", radio, card)]
+        upload = FreshUpload("Resume.pdf", Counter(["old.pdf"]), True)
+        with patch("src.linkedin.resume_cache.resume_rows", return_value=rows), \
+                patch("src.linkedin.resume_cache.upload_notice", side_effect=[True, False, True, False]), \
+                patch("src.linkedin.resume_cache.remote_digest", return_value="wrong") as download:
+            upload.observe(self.browser)
+            self.assertFalse(upload.matches(self.browser, Mock(), "sha"))
+            for _ in range(3):
+                upload.observe(self.browser)
+            self.assertTrue(upload.matches(self.browser, Mock(), "sha"))
+            old.is_selected.return_value = True
+            self.assertFalse(upload.matches(self.browser, Mock(), "sha"))
+            old.is_selected.return_value = False
+            rows.pop(0)
+            self.assertFalse(upload.matches(self.browser, Mock(), "sha"))
+            rows.insert(0, ("old.pdf", old, Mock()))
+            download.assert_not_called()
+            card.find_elements.return_value = [Mock()]
+            self.assertFalse(upload.matches(self.browser, Mock(), "sha"))
+            download.assert_called_once()
+            card.find_elements.return_value = []
+            upload.before.update(["Resume.pdf"])
+            older, link = Mock(), Mock()
+            older.find_elements.return_value = [link]
+            link.get_attribute.return_value = "old"
+            rows.insert(0, ("Resume.pdf", old, older))
+            self.assertFalse(upload.matches(self.browser, Mock(), "sha"))
+            upload.old_links = frozenset(["old"])
+            self.assertTrue(upload.matches(self.browser, Mock(), "sha"))
+            link.get_attribute.return_value = "changed"
+            self.assertFalse(upload.matches(self.browser, Mock(), "sha"))
 
     def test_wrong_page(self) -> None:
         self.browser.current_url = self.job.link + "elsewhere/"

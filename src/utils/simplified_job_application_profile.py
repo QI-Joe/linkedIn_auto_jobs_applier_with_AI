@@ -14,6 +14,8 @@ class EducationDetail:
 class VisaInHK:
     visa_situation: str
     visa_type: str
+    authorized_now: Optional[bool] = None
+    future_sponsorship: Optional[bool] = None
 
 @dataclass
 class DevelopRole:
