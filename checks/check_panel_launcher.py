@@ -38,6 +38,12 @@ class LauncherTests(unittest.TestCase):
             start.assert_called_once_with()
             show.assert_not_called()
 
+    def test_shutdown_reset_must_still_verify_port(self) -> None:
+        with patch.object(launcher, "request", side_effect=ConnectionResetError), \
+                patch.object(launcher, "status", side_effect=[{"state": "stopped"}, None]) as status:
+            launcher.restart_idle({"state": "done", "id": "old"})
+            self.assertEqual(status.call_count, 2)
+
     def test_refuse_unrelated_service(self) -> None:
         with patch.object(launcher, "request", return_value={"other": True}) as request:
             with self.assertRaises(RuntimeError):

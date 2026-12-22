@@ -24,6 +24,7 @@ from src.preparation.attachments import UploadRecord, resume_name
 from src.preparation.materials import check_resume, digest
 from src.utils.job import Job
 from src.utils.ui_ready import action_ready
+from src.utils.interaction import before_action
 
 
 @dataclass(frozen=True)
@@ -89,8 +90,10 @@ class ReviewTrace:
     stage: str = "职位页"
     reason: str = ""
     confirm: Callable[[], bool] | None = None
+    retryable: bool = False
 
-    def stop(self, message: str) -> str:
+    def stop(self, message: str, *, technical: bool = False) -> str:
+        self.retryable = technical and self.stage != "审阅页"
         self.reason = f"LinkedIn {self.stage} · {message}"
         self.report(self.reason)
         return "NEEDS_REVIEW"
@@ -108,9 +111,9 @@ def review(driver: WebDriver, history: JobHistory, package: Package,
             return _advance(driver, history, package, allow_submit, daily_limit, staged,
                             cache_only, answers or {}, before_submit, resolver, trace)
         except TimeoutException:
-            return trace.stop("等待超时，未确认页面已就绪")
+            return trace.stop("等待超时，未确认页面已就绪", technical=True)
         except StaleElementReferenceException:
-            return trace.stop("页面刷新导致原控件失效，未重复点击")
+            return trace.stop("页面刷新导致原控件失效，未重复点击", technical=True)
 
 
 def _verified_card(driver: WebDriver, package: Package, label: str, upload: FreshUpload) -> tuple | bool:
@@ -145,14 +148,23 @@ def _advance(driver: WebDriver, history: JobHistory, package: Package,
              answers: dict[str, Answer], guard: Callable[[], None] | None,
              resolver: Resolver | None, trace: ReviewTrace) -> str:
     job = package.job
+    before_action()
     driver.get(job.link)
     wait = WebDriverWait(driver, 15)
+    if cache_only and trace.confirm:
+        if job.title.casefold() not in driver.title.casefold():
+            return trace.stop("重试时职位标题已变化或无法核实")
+        if scraper.sent_notice(driver):
+            return trace.stop("页面已有成功提示，未重复申请")
     start = ready_entry(driver, wait)
     if start is None:
         return trace.stop("Easy Apply 不可点击")
+    before_action()
     require_job(driver.current_url, job)
     if guard:
         guard()
+    if not action_ready(driver, start, "Easy Apply"):
+        return trace.stop("Easy Apply 状态已变化，未点击", technical=True)
     start.click()
     trace.stage = "打开 Easy Apply"
     verified_name = ""
@@ -179,6 +191,7 @@ def _advance(driver: WebDriver, history: JobHistory, package: Package,
                 original = dialog.text
                 if not trace.confirm():
                     return trace.stop("未获得本次提交确认，未发送")
+                before_action()
                 require_job(driver.current_url, job)
                 current = scraper.dialog_step(driver)
                 if (not current or current[2] != button or current[1] != label or current[0].text != original
@@ -191,7 +204,7 @@ def _advance(driver: WebDriver, history: JobHistory, package: Package,
         trace.stage = "简历页" if resume else ("联系方式页" if contact else "雇主问题页")
         trace.report(f"{trace.stage} · 已定位 {label}")
         issues: list[str] = []
-        if not complete_step(dialog, answers, resume, resolver, issues):
+        if not complete_step(dialog, answers, resume, resolver, issues, trace.report):
             if issues:
                 return trace.stop(" / ".join(issues[:8]))
             reason = "存在未识别的简历卡片或附加字段" if resume else (
@@ -232,6 +245,7 @@ def _advance(driver: WebDriver, history: JobHistory, package: Package,
                     require_job(driver.current_url, job)
                     if guard:
                         guard()
+                    before_action()
                     record = UploadRecord("linkedin", staged, history.path.parent / "resume_versions")
                     upload = FreshUpload(staged.name, before, upload_notice(driver), old_links)
                     record.reserve()
@@ -244,14 +258,15 @@ def _advance(driver: WebDriver, history: JobHistory, package: Package,
                         try:
                             dialog, label, button = wait.until(lambda d: _verified_card(d, package, label, upload))
                         except TimeoutException:
-                            return trace.stop(upload.reason + "，未重复上传")
+                            return trace.stop(upload.reason + "，未重复上传", technical=True)
                 trace.stage = "简历页"
                 verified_name = staged.name
                 trace.report("已上传并核对 " + verified_name)
         if scraper.needs_input(dialog):
             return trace.stop("页面仍有未通过校验的必填项")
+        before_action()
         if not action_ready(driver, button, label):
-            return trace.stop(f"{label} 按钮被替换或尚不可点击")
+            return trace.stop(f"{label} 按钮被替换或尚不可点击", technical=True)
         require_job(driver.current_url, job)
         if guard:
             guard()
@@ -264,7 +279,7 @@ def _advance(driver: WebDriver, history: JobHistory, package: Package,
             current = scraper.dialog_step(driver)
             if current and scraper.needs_input(current[0]):
                 return trace.stop("仍有未通过校验的字段，未重复点击")
-            return trace.stop("未识别到下一页，未重复点击")
+            return trace.stop("未识别到下一页，未重复点击", technical=True)
         except scraper.InvalidAnswer:
             detail = " / ".join(question_titles(dialog)) if not contact and not resume else ""
             return trace.stop("平台显示 Invalid input，请检查回答格式（薪资、年限通常要求纯数字）" + detail)

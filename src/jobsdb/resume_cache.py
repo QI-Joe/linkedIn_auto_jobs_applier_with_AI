@@ -11,6 +11,7 @@ from selenium.webdriver.support.ui import WebDriverWait
 
 from src.preparation.attachments import CacheConflict, UploadRecord, resume_name
 from src.preparation.materials import digest
+from src.utils.interaction import before_action
 
 
 def match_cached(source: Path, archive: Path, names: list[str]) -> Path | None:
@@ -57,11 +58,13 @@ def select_or_upload(driver: WebDriver, source: Path, upload: Callable[[], None]
             raise CacheConflict("未找到已登记的简历版本，已阻止重复上传")
         label, radio = rows[key]
         if not radio.is_selected():
+            before_action()
             label.click()
         WebDriverWait(driver, 8).until(lambda d: selected_id(d, name) == key)
         return key
     if cache_only:
         raise CacheConflict("站内未找到唯一可核验的简历，未上传")
+    before_action()
     record.reserve()
     upload()
     # 仅绑定刚刚增加且被选中的文件。之前已存在的同名文件不能用作本次上传凭据。

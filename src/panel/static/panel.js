@@ -6,7 +6,7 @@ const states = {idle:"待启动", running:"运行中", paused:"已暂停",
 let config, site = "linkedin", last = {}, busy = false, closed = false, promptAction;
 const drafts = {
   jobsdb:{keywords:["AI engineering","software engineering"], hours:336, target:30, model:"deepseek", headless:true},
-  linkedin:{keywords:["AI Engineer", "Machine Learning Engineer", "software engineering"], hours:1, target:20, model:"deepseek", headless:true}
+  linkedin:{keywords:["AI Engineer", "Machine Learning Engineer", "software engineering"], hours:168, target:20, model:"deepseek", headless:true}
 };
 function duration(n) {return n===1 ? "近 1 小时" : "近 "+ n/24 +" 天";}
 function readPlan() {
@@ -19,7 +19,7 @@ function loadPlan(platform, plan) {
   for(const tab of document.querySelectorAll("[data-site]")) tab.setAttribute("aria-pressed",tab.dataset.site===site);
   $("hours").replaceChildren(...config.hours[site].map(h=>new Option(duration(h),h)));
   $("keywords").value = plan.keywords.join("\n");
-  $("tip").textContent = site==="linkedin" ? '逐行搜索并去重。同一行可用 AND、OR、NOT 和引号。近 1 小时从近 24 小时中核实发布时间。' : "";
+  $("tip").textContent = site==="linkedin" ? '默认近 7 天。真实投递先复核近 7 天技术故障，再逐行搜索去重。展开只读窗口可看填表过程。' : "";
   for(const key of ["hours","model","target"]) $(key).value=plan[key];
   $("mode").value=plan.headless?"headless":"headed";
   $("submit").checked = !!plan.submit;
@@ -105,7 +105,6 @@ function render(s) {
   }
   if(s.id!==last.id || s.state!=="running") clearFrame();
   last=s;
-  if($("preview").open && !document.hidden && s.state==="running") updateFrame();
 }
 let frameTicket=0;
 function clearFrame(message="启动任务后可查看"){
@@ -131,6 +130,9 @@ async function updateFrame(){
   }
 }
 $("preview").ontoggle=updateFrame;
+setInterval(()=>{
+  if($("preview").open && !document.hidden && last.state==="running" && !closed) updateFrame();
+}, 700);
 document.addEventListener("visibilitychange",()=>{if($("preview").open) updateFrame();});
 async function api(path, data) {
   const options=data ? {method:"POST",headers:{"Content-Type":"application/json","X-Panel":"local"},
@@ -197,7 +199,7 @@ $("form").onsubmit=e=>{
   if(!plan.submit) return start();
   ask("确认启动真实投递？",names[site]+(plan.headless?" · 无头":" · 有头")+" · "+duration(plan.hours)+" · 最多 "+plan.target+" 份\n"+
     plan.keywords.join(" → ")+"\n\n首次使用的简历版本可能上传为 Resume.pdf。"+
-    (site==="linkedin"?"每份申请在审阅页等待你确认。":"JobsDB 会附带求职信并自动提交。")+"关闭网页后任务仍在后台运行。",start);
+    (site==="linkedin"?"先重试近七天已通过评分的技术故障岗位，再搜索新职位。每份申请在审阅页等待你确认。":"JobsDB 会附带求职信并自动提交。")+"关闭网页后任务仍在后台运行。",start);
 };
 $("stop").onclick=()=>sync("stop",{id:last.id});
 $("resume").onclick=()=>sync("resume",{id:last.id});

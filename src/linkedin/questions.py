@@ -11,6 +11,7 @@ from selenium.common.exceptions import ElementNotInteractableException, ElementC
 from selenium.webdriver.common.by import By
 from selenium.webdriver.remote.webelement import WebElement
 from selenium.webdriver.support.ui import Select
+from src.utils.interaction import before_action
 
 
 def plain_text(value: str) -> bool:
@@ -175,10 +176,12 @@ class Question:
             for wanted in (False, True):
                 for name, (control, label) in zip(self.options, self.controls):
                     if (name in answer) == wanted and control.is_selected() != wanted:
+                        before_action()
                         label.click()
             return set(self.current()) == set(answer)
         if self.current() == answer:
             return True
+        before_action()
         if self.kind == "radio":
             self.controls[self.options.index(answer)][1].click()
         elif self.kind == "select":
@@ -279,7 +282,8 @@ def contact_ready(dialog: WebElement, fields: list[WebElement], types: list[str]
 
 
 def complete_step(dialog: WebElement, answers: dict[str, Answer], resume: bool,
-                  resolver: Resolver | None = None, issues: list[str] | None = None) -> bool:
+                  resolver: Resolver | None = None, issues: list[str] | None = None,
+                  report: Callable[[str], None] | None = None) -> bool:
     """整页识别、整页决策、最后才写入并回读，任何未知必填项都阻止 Next。"""
     errors = issues if issues is not None else []
     fields = dialog.find_elements(By.CSS_SELECTOR, 'input:not([type=hidden]):not([type=file]),select,textarea')
@@ -327,6 +331,7 @@ def complete_step(dialog: WebElement, answers: dict[str, Answer], resume: bool,
         return False
     for q, value in planned:
         try:
+            previous = q.current() if report else None
             verified = q.write(value)
         except (ElementNotInteractableException, ElementClickInterceptedException, NoSuchElementException):
             errors.append(f"{q.kind} · {q.title[:120]} · 选项缺失或无法交互，未重复点击")
@@ -334,4 +339,8 @@ def complete_step(dialog: WebElement, answers: dict[str, Answer], resume: bool,
         if not verified:
             errors.append(f"{q.kind} · {q.title[:120]} · 写入后回读不一致")
             return False
+        if report:
+            unchanged = set(previous) == set(value) if q.kind == "checkbox" else previous == value
+            action = "保留原选项" if unchanged else "已填写并核对"
+            report(f"{q.kind} · {action} · {q.title[:100]}")
     return bool(planned)

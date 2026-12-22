@@ -9,6 +9,7 @@ from selenium.webdriver.remote.webelement import WebElement
 from selenium.webdriver.support.ui import WebDriverWait
 
 from src.linkedin.scraper import resume_rows
+from src.utils.interaction import before_action
 from src.preparation.attachments import resume_name
 
 
@@ -44,6 +45,7 @@ def select_saved(driver: WebDriver, dialog: WebElement, source: Path, checksum: 
         if not radio.is_selected():
             labels = [el for el in row.find_elements(By.TAG_NAME, "label")
                       if el.get_attribute("for") == radio.get_attribute("id") and el.is_displayed()]
+            before_action()
             if len(labels) == 1:
                 labels[0].click()
             elif radio.is_displayed():

@@ -6,6 +6,7 @@ from selenium.webdriver.remote.webdriver import WebDriver
 from selenium.webdriver.remote.webelement import WebElement
 
 from src.utils.utils import scroll_slow
+from src.utils.interaction import before_action
 
 
 class ListingStructureError(Exception):
@@ -142,6 +143,7 @@ def skip_follow(dialog: WebElement, company: str) -> bool:
         target = label_for(dialog, control)
         if target is None and not control.is_displayed():
             return False
+        before_action()
         (target or control).click()
         if control.is_selected():
             return False

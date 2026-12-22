@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from src.panel.screening import Decision
 from src.panel.preview import Preview
+from src.panel.retries import RetryQueue
 from src.panel.config import MODELS, Plan
 from src.utils.job import Job
 
@@ -37,6 +38,8 @@ class Task:
         self.preview = Preview(plan.platform)
         self.state = "running"
         self.keyword = ""
+        self.retries: RetryQueue | None = None
+        self.retry_id = ""
         self.approval: dict | None = None
         self.decided = Event()
         self.approved = False
@@ -105,7 +108,8 @@ class Task:
             entry = dict(time=datetime.now().astimezone().isoformat(), task_id=self.id,
                          platform=self.plan.platform, keyword=self.keyword, job_id=key,
                          title=job.title, company=job.company, category=decision.category, reason=decision.reason,
-                         model=MODELS[self.plan.model][1] if decision.score is not None else None,
+                         model=MODELS[self.plan.model][1] if decision.score is not None and not self.retry_id else None,
+                         reused_score=bool(self.retry_id),
                          resume=decision.resume if decision.passed else None,
                          score=decision.score, threshold=decision.threshold, passed=decision.passed)
             try:

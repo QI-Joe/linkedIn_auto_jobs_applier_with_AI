@@ -30,6 +30,7 @@ from src.utils.ui_ready import action_ready
 @dataclass(frozen=True)
 class Review:
     reason: str
+    retryable: bool = False
 
 
 def missing_questions(questions: list[dict], answers: dict) -> Review | None:
@@ -122,9 +123,9 @@ def linkedin(driver: WebDriver, db: JobHistory, job: Job, guard: Callable[[], No
 
     trace = ReviewTrace(report=report, confirm=confirm)
     resolver = LinkedInAnswers(job.title, task.plan.model, lambda msg: task.note(f"{key} · {msg}"))
-    result = review(driver, db, package, True, DAILY_LIMIT, cache_only=False, answers=answers,
+    result = review(driver, db, package, True, DAILY_LIMIT, cache_only=task.retry_id == key, answers=answers,
                     before_submit=guard, resolver=resolver, trace=trace)
-    return Review(trace.reason) if result == "NEEDS_REVIEW" else result
+    return Review(trace.reason, trace.retryable) if result == "NEEDS_REVIEW" else result
 
 
 def send(driver: WebDriver, db: JobHistory, job: Job, guard: Callable[[], None],

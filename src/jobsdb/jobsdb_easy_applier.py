@@ -13,6 +13,7 @@ import src.utils.utils as utils
 from src.base.base_easy_applier import BaseEasyApplier
 from src.jobsdb.resume_cache import select_or_upload, selected_id
 from src.preparation.attachments import CacheConflict
+from src.utils.interaction import before_action
 from src.jobsdb.scraper import (apply_link, attachments_visible, checked_continue, detail_panel,
                                 listing_cards, read_detail_fields, step,
                                 success_page, wait_for_upload_fields)
@@ -397,6 +398,7 @@ class JobsDBEasyApplier(BaseEasyApplier):
                 self.driver.get(self._listing_url)
 
     def submit_review(self, button: WebElement, before_submit: Callable[[], None] | None = None) -> str:
+        before_action()
         self._require_application_page()
         if urlsplit(self.driver.current_url).path.rstrip("/") != f"/job/{self._application_job_id}/apply/review":
             raise ValueError("尚未到达对应职位的审阅页")
@@ -435,6 +437,7 @@ class JobsDBEasyApplier(BaseEasyApplier):
 
         key = select_or_upload(self.driver, source, upload, self.cache_only,
                                self.history.path.parent / "resume_versions")
+        before_action()
         self._upload_file(
             "input#coverLetter-fileFile[data-testid='file-input']",
             self.cover_letter_operator.get_cover_letter_path(),

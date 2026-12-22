@@ -8,6 +8,7 @@ from selenium.webdriver.remote.webelement import WebElement
 from selenium.webdriver.support.ui import WebDriverWait
 
 from src.utils.ui_ready import action_ready
+from src.utils.interaction import before_action
 
 
 def read_detail_fields(sidebar: WebElement) -> dict[str, str]:
@@ -98,6 +99,7 @@ def checked_continue(driver: WebDriver, job_id: str, expected: str) -> None:
     if expected == "/profile":
         # 地址先变化，旧页面的 Continue 可能还没卸载。等到资料区真正渲染。
         WebDriverWait(driver, 40).until(lambda d: d.find_elements(By.CSS_SELECTOR, '[data-automation="add-role"]'))
+    before_action()
     buttons = driver.find_elements(By.CSS_SELECTOR, 'button[data-testid="continue-button"]')
     active = [b for b in buttons if b.is_displayed()]
     if len(active) != 1 or not action_ready(driver, active[0], "Continue"):
@@ -118,6 +120,7 @@ def ensure_selected_resume(driver: WebDriver, name: str) -> None:
     if radio.get_attribute("type") != "radio":
         raise ValueError("未知简历选择控件")
     if not radio.is_selected():
+        before_action()
         labels[0].click()
         WebDriverWait(driver, 5).until(lambda d: radio.is_selected())
     print("确认简历已被选中")

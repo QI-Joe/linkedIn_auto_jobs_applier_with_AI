@@ -1,5 +1,6 @@
 """只打开本机 data: 页面，把两站从列表到回执的模拟流程写进临时库。"""
 from contextlib import nullcontext
+from datetime import datetime, timezone
 from pathlib import Path
 from threading import Thread
 from tempfile import TemporaryDirectory
@@ -15,6 +16,7 @@ from checks.browser_smoke import LINKEDIN_SAVED
 from src.live_cli import _resolve_chrome_service
 from src.panel import pipeline
 from src.panel.config import Plan
+from src.panel.retries import RetryQueue
 from src.panel.screening import Decision
 from src.panel.runner import Engine, Task
 from src.panel.server import Server
@@ -72,8 +74,14 @@ LI = """
 """
 
 
-def verify(driver: WebDriver, temp: Path, platform: str) -> None:
-    history = JobHistory(temp / "mock.sqlite3")
+def verify(driver: WebDriver, temp: Path, platform: str, retry: bool = False) -> None:
+    history = JobHistory(temp / ("retry.sqlite3" if retry else "mock.sqlite3"))
+    if retry:
+        item = Job("Engineer", "Example", "Hong Kong", "https://www.linkedin.com/jobs/view/42/",
+                   "Easy Apply", "linkedin", platform_specific_data={"job_id": "42"})
+        history.save([item], "sample")
+        RetryQueue(history).schedule("42", Decision(9, "pass", "engineering", "Software"),
+                                     datetime.now(timezone.utc))
     resume = Path("document_folder") / (DOCUMENT_STYLE["B"][0] + ".pdf")
     checksum = digest(resume)
     from src.preparation.attachments import UploadRecord
@@ -91,6 +99,9 @@ def verify(driver: WebDriver, temp: Path, platform: str) -> None:
             markup = DETAIL if "/job/123" in url else LIST
         else:
             markup = LINKEDIN_SAVED.replace(".docx", ".pdf") if "/jobs/view/" in url else LI
+            if retry:
+                assert "/jobs/view/42/" in url
+                markup = "<title>Engineer | Example | LinkedIn</title>" + markup
         navigate("data:text/html;charset=utf-8," + quote(markup))
 
     def current() -> str:
@@ -133,6 +144,8 @@ def verify(driver: WebDriver, temp: Path, platform: str) -> None:
     assert task.counts["sent"] == 1, task.snapshot()
     key = "123" if platform == "jobsdb" else "42"
     assert history.get(platform, key).apply_method == "Applied"
+    if retry:
+        assert not RetryQueue(history).pending(datetime.now(timezone.utc))
 
 
 def verify_decision_ui(driver: WebDriver) -> None:
@@ -152,6 +165,7 @@ def verify_decision_ui(driver: WebDriver) -> None:
             wait = WebDriverWait(driver, 10)
             wait.until(lambda d: d.find_element(By.ID, "start").is_enabled())
             assert len(driver.find_element(By.ID, "keywords").get_attribute("value").splitlines()) == 3
+            assert driver.find_element(By.ID, "hours").get_attribute("value") == "168"
             engine.command("start", dict(platform="linkedin", keywords=["AI"], hours=1, target=2, submit=True))
             for key, action in [("111", "decline"), ("222", "approve")]:
                 wait.until(lambda d: key in d.find_element(By.ID, "candidateJob").text)
@@ -177,6 +191,8 @@ def main() -> None:
         for site in ("jobsdb", "linkedin"):
             verify(driver, Path(folder).resolve(), site)
             print(site, "local smoke OK")
+        verify(driver, Path(folder).resolve(), "linkedin", retry=True)
+        print("linkedin priority retry local smoke OK")
 
 
 if __name__ == "__main__":
