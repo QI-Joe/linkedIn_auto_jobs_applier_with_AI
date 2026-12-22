@@ -8,6 +8,8 @@ import re
 from src.linkedin.questions import plain_text
 from src.linkedin.field_spec import FieldResolver, FieldSpec, normalize_prompt
 from src.panel.answers import monthly_salary, supported_answer
+from src.panel.experience import (Request, build_records, corroborated, duration_answer, eligible,
+                                  experience_request, select_months, supplement)
 from src.panel.profile_answers import load_profile, profile_answer
 from src.preparation.matching import read_mapping
 
@@ -48,16 +50,9 @@ def preferred_name(question: str, profile: dict) -> str | None:
     return None
 
 def facts() -> list[str]:
-    # 只使用职责摘要，排除联系方式、雇主档案、薪资和履历原文件。
+    """技术题保留角色、具体成果和项目，不能把不相干项目拼成一份工作。"""
     profile = read_mapping(Path("env/plain_text_resume.yaml"))
-    items = []
-    for role in profile.get("experience_details", []):
-        for entry in role.get("key_responsibilities", []):
-            for text in entry.values():
-                if isinstance(text, str) and len(text) <= 250 and not PRIVATE.search(text):
-                    items.append(text)
-    return items[:24]
-
+    return [row.summary for row in build_records(profile, date.today())]
 
 def validate_reply(raw: str, choices: list[str], kind: str, evidence: list[str]) -> str | list[str] | None:
     try:
@@ -99,6 +94,11 @@ class LinkedInAnswers(FieldResolver):
         self.client = None
         self.profile = load_profile()
         self.preferences = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
+        extra = supplement(path.with_name("experience.json"))
+        self.extra = build_records(extra, date.today())
+        profile_path = path.parent.parent / "plain_text_resume.yaml"
+        base = read_mapping(profile_path) if profile_path.is_file() else {}
+        self.records = self.extra + build_records(base, date.today())
 
     def __call__(self, prompt: str, options: list[str], kind: str) -> str | list[str] | None:
         return self.answer_field(FieldSpec(prompt, kind, options))
@@ -125,17 +125,6 @@ class LinkedInAnswers(FieldResolver):
                 return name
             if re.fullmatch(r"(?:what is (?:the name of )?your )?current (?:employer(?:/company)?|company)(?: name)?", text):
                 return self.preferences.get("current_employer")
-        if kind in {"number", "text"}:
-            years = re.fullmatch(
-                r"how many years of (?:work )?experience do you (?:currently )?have (?:with|in) (.+)"
-                r"|how many years of (.+?) experience do you (?:currently )?have", text)
-            if years:
-                topic = (years[1] or years[2]).removesuffix(" (programming language)")
-                topic = {"artificial intelligence (ai)": "ai", "artificial intelligence": "ai",
-                         "machine learning (ml)": "machine learning"}.get(topic, topic)
-                value = self.preferences.get("skill_years", {}).get(topic)
-                if type(value) is int and value >= 0:
-                    return str(value)
         if kind not in {"select", "radio"}:
             return None
         employer = re.fullmatch(r"have you ever been employed (?:at|by) (.+?)(?: before)?", text)
@@ -163,10 +152,55 @@ class LinkedInAnswers(FieldResolver):
                     return next((o for o in options if o.casefold() == "yes"), None)
         return None
 
+    def ask(self, payload: dict) -> str | None:
+        from src.panel.models import Screen
+        instruction = SKILL.read_text(encoding="utf8").split("---", 2)[-1]
+        try:
+            if self.client is None:
+                self.client = Screen(self.model).client.llm
+            reply = self.client.invoke([("system", instruction), ("human", json.dumps(payload, ensure_ascii=False))])
+        except Exception as exc:
+            self.report(f"答题模型调用失败（{type(exc).__name__}），未代填")
+            return None
+        return reply.content if isinstance(reply.content, str) else None
+
+    def experience(self, request: Request, spec: FieldSpec) -> str | None:
+        # 用户直接确认的技能年数优先。普通技能经验不能替代明确要求的全职经历。
+        years = self.preferences.get("skill_years", {}).get(request.topic)
+        if request.scope in {"work", "general"} and type(years) is int and years >= 0:
+            if years == 0 and request.threshold is None and spec.kind in {"text", "number"}:
+                return "0"
+            return duration_answer(request, years * 12, spec.kind, spec.options)
+        if LOCAL_ONLY.search(request.topic) or PRIVATE.search(request.topic):
+            return None
+        selected = [i for i, row in enumerate(self.records) if corroborated(request, row)]
+        candidates = [{"id": i, "category": row.category, "summary": row.summary}
+                      for i, row in enumerate(self.records) if i not in selected and eligible(request, row)]
+        if candidates:
+            raw = self.ask(dict(mode="experience", topic=request.topic, scope=request.scope, records=candidates))
+            try:
+                data = json.loads(raw or "{}")
+            except ValueError:
+                data = {}
+            if isinstance(data, dict) and set(data) == {"experience"}:
+                additional = data["experience"]
+                if select_months(request, self.records, additional) and not set(selected).intersection(additional):
+                    selected.extend(additional)
+        months = select_months(request, self.records, selected)
+        if months is None:
+            return None
+        self.report(f"经历核对 · {request.topic} · {len(selected)} 段，合并后 {months} 个月")
+        return duration_answer(request, months, spec.kind, spec.options)
+
     def resolve(self, question: str, options: list[str], kind: str, spec: FieldSpec) -> str | list[str] | None:
         confirmed = self.confirmed_field(question, options, kind)
         if confirmed is not None:
             return confirmed
+        request = experience_request(question)
+        if request:
+            result = self.experience(request, spec)
+            if result is not None or request.scope in {"full-time", "professional"} or request.threshold is not None:
+                return result
         explicit = profile_answer(self.profile, question, options, kind)
         if explicit is not None:
             return explicit
@@ -191,23 +225,16 @@ class LinkedInAnswers(FieldResolver):
                 or len(options) > 40 or any(len(o) > 160 for o in options)
                 or PRIVATE.search(" ".join([question, *options]))):
             return None
-        evidence = facts()
+        evidence = [row.summary for row in self.extra] + facts()
         if not evidence:
             return None
-        from src.panel.models import Screen
         payload = dict(spec.payload(), role=self.title[:100], facts=evidence)
-        instruction = SKILL.read_text(encoding="utf8").split("---", 2)[-1]
-        try:
-            if self.client is None:
-                self.client = Screen(self.model).client.llm
-            reply = self.client.invoke([("system", instruction), ("human", json.dumps(payload, ensure_ascii=False))])
-        except Exception as exc:
-            # 不转发 SDK 原始异常，里面可能含请求和密钥。
-            self.report(f"答题模型调用失败（{type(exc).__name__}），未代填")
+        raw = self.ask(payload)
+        if raw is None:
             return None
         # 代码只对应本题的选项顺序。模型不能直接选择 DOM 控件。
         codes = spec.codes()
-        value = validate_reply(reply.content, list(codes), kind, evidence)
+        value = validate_reply(raw, list(codes), kind, evidence)
         if isinstance(value, list):
             if spec.max_choices is not None and len(value) > spec.max_choices:
                 return None
