@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from lxml import html
+from selenium.common.exceptions import WebDriverException
 from selenium.webdriver.common.by import By
 from selenium.webdriver.remote.webdriver import WebDriver
 from selenium.webdriver.support.ui import WebDriverWait
@@ -14,13 +15,14 @@ from src.jobsdb.jobsdb_easy_applier import JobsDBEasyApplier
 from src.jobsdb.preparation import fill_questions
 from src.jobsdb.scraper import checked_continue, step
 from src.linkedin.questions import load_answers
+from src.linkedin.scraper import dismiss_receipt
 from src.linkedin.review import Package, ReviewTrace, review
 from src.panel.config import DAILY_LIMIT
 from src.panel.documents import letter_style, render_letter, resume_source
 from src.panel.answers import supported_answer
 from src.panel.profile_answers import load_profile, profile_answer
 from src.panel.linkedin_answers import LinkedInAnswers
-from src.panel.runner import Pause, Task
+from src.panel.runner import Pause, Stopped, Task
 from src.preparation.history import JobHistory
 from src.preparation.materials import digest
 from src.utils.job import Job
@@ -115,13 +117,7 @@ def linkedin(driver: WebDriver, db: JobHistory, job: Job, guard: Callable[[], No
         if "已进入下一步" not in message:
             task.preview.capture(driver, f"{key} · {message}")
 
-    def confirm() -> bool:
-        def refresh() -> None:
-            guard()
-            task.preview.capture(driver, f"{key} · 审阅页，等待确认")
-        return task.confirm_submission(job, choice, refresh)
-
-    trace = ReviewTrace(report=report, confirm=confirm)
+    trace = ReviewTrace(report=report, verify_retry=task.retry_id == key)
     resolver = LinkedInAnswers(job.title, task.plan.model, lambda msg: task.note(f"{key} · {msg}"))
     result = review(driver, db, package, True, DAILY_LIMIT, cache_only=task.retry_id == key, answers=answers,
                     before_submit=guard, resolver=resolver, trace=trace)
@@ -145,7 +141,16 @@ def send(driver: WebDriver, db: JobHistory, job: Job, guard: Callable[[], None],
         raise
     if result == "UNKNOWN":
         raise Pause(f"职位 {job.get_platform_data('job_id')} 提交结果未知，已锁定，请先核对回执")
-    if driver.current_window_handle != home:
-        driver.close()
-        driver.switch_to.window(home)
+    # 已入库的成功回执优先于清理错误。停止信号在下一个岗位前继续生效。
+    try:
+        if job.platform == "linkedin" and result == "SUCCESS":
+            task.preview.capture(driver, "LinkedIn · 已收到成功回执")
+            task.attachment(job, choice, dismiss_receipt(driver))
+        if driver.current_window_handle != home:
+            driver.close()
+            driver.switch_to.window(home)
+    except (WebDriverException, Stopped):
+        if result != "SUCCESS":
+            raise
+        task.note(f"{job.get_platform_data('job_id')} · 已提交，未确认窗口关闭，不重复投递", "warn")
     return result

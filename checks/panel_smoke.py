@@ -5,7 +5,7 @@ from pathlib import Path
 from threading import Thread
 from tempfile import TemporaryDirectory
 from unittest.mock import PropertyMock, patch
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlsplit
 
 from selenium import webdriver
 from selenium.webdriver.remote.webdriver import WebDriver
@@ -89,16 +89,34 @@ def verify(driver: WebDriver, temp: Path, platform: str, retry: bool = False) ->
         record = UploadRecord(platform, resume, temp / "resume_versions")
         record.reserve()
         record.confirm("12345678-1234-1234-abcd-000000000000")
+    target_count = 2 if platform == "linkedin" and not retry else 1
+    closed = []
     navigate = driver.get
     url = ""
 
     def local_page(target: str) -> None:
         nonlocal url
+        if "/jobs/view/" in url:
+            assert driver.title == "CLOSED", (url, driver.title)
+            closed.append(url.split("/")[-2])
         url = target
         if platform == "jobsdb":
             markup = DETAIL if "/job/123" in url else LIST
         else:
-            markup = LINKEDIN_SAVED.replace(".docx", ".pdf") if "/jobs/view/" in url else LI
+            selected = parse_qs(urlsplit(url).query).get("currentJobId", ["42"])[0]
+            card = LI[LI.index('<div role="button"'):LI.index("</section>")]
+            markup = LI.replace("</section>", card.replace("ref-42", "ref-43") + "</section>", 1)
+            markup = markup.replace("/view/42/", f"/view/{selected}/")
+            if "/jobs/view/" in url:
+                markup = LINKEDIN_SAVED.replace(".docx", ".pdf").replace(
+                    "<h3>Your application was sent</h3>", "<h3>Your application was sent to Example!</h3>"
+                    "<button aria-label=Dismiss></button><button>Update profile</button>")
+                markup += """<script>document.addEventListener('click', e=>{
+                    if(e.target.matches('button[aria-label=Dismiss]')){
+                        e.target.closest('[data-testid=dialog]').remove(); document.title='CLOSED';
+                    }
+                    if(e.target.innerText==='Update profile') document.title='WRONG';
+                });</script>"""
             if retry:
                 assert "/jobs/view/42/" in url
                 markup = "<title>Engineer | Example | LinkedIn</title>" + markup
@@ -118,7 +136,7 @@ def verify(driver: WebDriver, temp: Path, platform: str, retry: bool = False) ->
         op.out_dir = str(temp)
 
     plan = Plan.parse(dict(platform=platform, hours=336 if platform == "jobsdb" else 1,
-                           keywords=["AI engineering"], target=1, submit=True))
+                           keywords=["AI engineering"], target=target_count, submit=True))
     task = Task(plan, pipeline.cycle)
     # 模拟外部数据，真正执行 DOM 操作、PDF 校验、历史限额和成功回执解析。
     with patch.object(driver, "get", local_page), \
@@ -128,20 +146,24 @@ def verify(driver: WebDriver, temp: Path, platform: str, retry: bool = False) ->
          patch("src.panel.models.Screen.evaluate", return_value=Decision(9, "技能匹配", "engineering", "Software")), \
          patch("src.panel.models.Screen.__init__", return_value=None), \
          patch("src.utils.coverLetter.CoverLetterPDF.__init__", pdf_dir), \
-         patch.object(task, "confirm_submission", return_value=True) as confirm, \
          patch("src.panel.apply.load_answers", return_value={"Years?":"1","Language?":"English","Can you start?":"Yes"}), \
          patch("src.linkedin.resume_cache.remote_digest", side_effect=lambda d, row: (
              checksum if "Resume.pdf" in row.text else "different")):
         # 用本地模拟页验证 Chrome 截图能力及只读接口，不保存图像。
         if platform == "linkedin":
-            local_page("https://www.linkedin.com/jobs/view/42/")
+            url = "https://www.linkedin.com/jobs/search/"
+            navigate("data:text/html,<p>preview</p>")
             task.preview.poll()
             task.preview.capture(driver, "test")
             assert task.preview.poll()["image"].startswith("/9j/")
             task.preview.clear()
         pipeline.cycle(task)
-    assert confirm.call_count == int(platform == "linkedin")
-    assert task.counts["sent"] == 1, task.snapshot()
+    assert task.counts["sent"] == target_count, task.snapshot()
+    if platform == "linkedin":
+        assert driver.title == "CLOSED", driver.title
+        assert closed == ([] if retry else ["42"]), closed
+        if not retry:
+            assert history.get(platform, "43").apply_method == "Applied"
     key = "123" if platform == "jobsdb" else "42"
     assert history.get(platform, key).apply_method == "Applied"
     if retry:
@@ -152,10 +174,7 @@ def verify_decision_ui(driver: WebDriver) -> None:
     results = []
 
     def simulate(task: Task) -> None:
-        for key in ("111", "222"):
-            job = Job("Demo", "Example", "Hong Kong", "", "Easy Apply", "linkedin",
-                      platform_specific_data={"job_id": key})
-            results.append(task.confirm_submission(job, "AI", task.check))
+        results.append(task.plan.submit)
 
     engine = Engine(simulate)
     with Server(engine, 0) as server:
@@ -166,12 +185,13 @@ def verify_decision_ui(driver: WebDriver) -> None:
             wait.until(lambda d: d.find_element(By.ID, "start").is_enabled())
             assert len(driver.find_element(By.ID, "keywords").get_attribute("value").splitlines()) == 3
             assert driver.find_element(By.ID, "hours").get_attribute("value") == "168"
-            engine.command("start", dict(platform="linkedin", keywords=["AI"], hours=1, target=2, submit=True))
-            for key, action in [("111", "decline"), ("222", "approve")]:
-                wait.until(lambda d: key in d.find_element(By.ID, "candidateJob").text)
-                driver.find_element(By.ID, action).click()
+            assert not driver.find_elements(By.ID, "approval")
+            driver.find_element(By.ID, "submit").click()
+            driver.find_element(By.ID, "start").click()
+            assert "自动提交" in driver.find_element(By.ID, "explain").text
+            driver.find_element(By.ID, "accept").click()
             wait.until(lambda d: engine.status()["state"] == "done")
-            assert results == [False, True]
+            assert results == [True]
         finally:
             if engine.task:
                 engine.task.stop()
@@ -187,7 +207,7 @@ def main() -> None:
     with TemporaryDirectory(dir="log") as folder, webdriver.Chrome(
             service=_resolve_chrome_service(), options=options) as driver:
         verify_decision_ui(driver)
-        print("approval UI local smoke OK")
+        print("automatic submit UI local smoke OK")
         for site in ("jobsdb", "linkedin"):
             verify(driver, Path(folder).resolve(), site)
             print(site, "local smoke OK")

@@ -1,5 +1,7 @@
 # 七天搜索和技术故障重试
 
+> 本文记录早期流程。逐份确认已由[整批自动提交](2026-12-22-linkedin-auto-submit.md)替代。
+
 [工作台设计](design/panel.md) · [表单与审阅](2026-12-22-linkedin-forms.md)
 
 ## 如何观察

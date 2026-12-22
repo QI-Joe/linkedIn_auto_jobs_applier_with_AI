@@ -1,5 +1,7 @@
 # LinkedIn 表单、时间和确认流程
 
+> 本文记录早期流程。逐份确认已由[整批自动提交](2026-12-22-linkedin-auto-submit.md)替代。
+
 [工作台设计](design/panel.md) · [前一阶段简历核验](2026-12-22-linkedin-next.md)
 
 ## 入口

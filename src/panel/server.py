@@ -76,7 +76,7 @@ class Handler(BaseHTTPRequestHandler):
                 or self.headers.get_content_type() != "application/json"):
             self.reject_post(403)
             return
-        if self.path not in ("/api/start", "/api/stop", "/api/resume", "/api/shutdown", "/api/preview", "/api/decide"):
+        if self.path not in ("/api/start", "/api/stop", "/api/resume", "/api/shutdown", "/api/preview"):
             self.reject_post(404)
             return
         try:
@@ -86,9 +86,10 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(size))
             if not isinstance(data, dict):
                 raise ValueError("需要 JSON 对象")
-            if self.path == "/api/decide" and not self.headers.get("Origin"):
-                self.output({}, 403)
-                return
+            # 旧页面仍承诺逐份审批，必须刷新后再开启自动提交。
+            if (self.path == "/api/start" and data.get("platform") == "linkedin"
+                    and data.get("submit") is True and data.get("automaticSubmit") is not True):
+                raise ValueError("LinkedIn 已改为整批自动提交，请刷新工作台再启动")
             if self.path == "/api/preview":
                 if not self.headers.get("Origin"):
                     self.output({}, 403)

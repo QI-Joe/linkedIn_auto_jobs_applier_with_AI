@@ -141,6 +141,15 @@ def verify_additional_fields(driver: webdriver.Chrome, root: Path) -> None:
     assert not scraper.skip_follow(main, "Other")
     assert scraper.skip_follow(main, "Example")
     assert not main.find_elements(By.CSS_SELECTOR, "input:checked")
+    # 固定页脚可能盖住标签。原生复选框应只切换一次，且不会误触其他按钮。
+    overlay = """<main><input type="checkbox" checked id="follow" onchange="window.toggles++">
+      <label for="follow">Follow Example to stay up to date with their page</label>
+      <div style="position:fixed;inset:0" onclick="window.wrong=true"></div>
+      <script>window.toggles=0</script></main>"""
+    driver.get("data:text/html," + quote(overlay))
+    panel = driver.find_element(By.TAG_NAME, "main")
+    assert scraper.skip_follow(panel, "Example")
+    assert driver.execute_script("return toggles===1 && !window.wrong")
 
 
 def verify_mixed_forms(driver: webdriver.Chrome) -> None:
@@ -189,6 +198,42 @@ def verify_mixed_forms(driver: webdriver.Chrome) -> None:
     assert complete_step(box, {"Years?": "2"}, False)
     assert not driver.execute_script("return window.edited")
     assert not complete_step(box, {"Years?": "ab"}, False)
+    # 受控输入框在 clear 引发 change 时会恢复旧值，不能把新年数追加到旧值。
+    controlled = page("""<input aria-label="Years?" type="text" value="1" maxlength="2"
+        onchange="if(!this.value) this.value='1'">""")
+    assert complete_step(controlled, {"Years?": "4"}, False)
+    assert controlled.find_element(By.TAG_NAME, "input").get_attribute("value") == "4"
+
+
+def verify_receipts(driver: webdriver.Chrome) -> None:
+    from src.linkedin.scraper import dismiss_receipt, sent_notice
+
+    def page(markup: str) -> None:
+        driver.get("data:text/html," + quote("<script>window.clicks=0</script>" + markup))
+
+    page('<main><p>Application submitted</p></main>')
+    assert sent_notice(driver)
+    page('<main><p>About the job</p><p>Application submitted</p></main>')
+    assert not sent_notice(driver)
+    page('<div role="dialog"><p>Application sent</p><button onclick="this.parentElement.remove()">Done</button></div>')
+    assert sent_notice(driver)
+    assert "已关闭" in dismiss_receipt(driver)
+    receipt = '<h3>Your application was sent to Example!</h3>'
+    button = '<button onclick="clicks++" aria-label="Dismiss"></button>'
+    page('<div role="dialog">' + button + '</div><h3 hidden>Your application was sent</h3>')
+    assert not sent_notice(driver)
+    assert "未见" in dismiss_receipt(driver)
+    assert driver.execute_script("return clicks") == 0
+    page('<div role="dialog">' + receipt + button + button + '</div>')
+    assert "不唯一" in dismiss_receipt(driver)
+    assert driver.execute_script("return clicks") == 0
+    page('<div role="dialog">' + receipt + button + '</div>')
+    assert "未确认" in dismiss_receipt(driver)
+    assert driver.execute_script("return clicks") == 1
+    page('<div role="dialog">' + receipt +
+         '<button onclick="this.parentElement.remove()">Done</button></div>')
+    assert "已关闭" in dismiss_receipt(driver)
+    assert not sent_notice(driver)
 
 
 def main() -> None:
@@ -198,6 +243,7 @@ def main() -> None:
         options.add_argument(flag)
     with TemporaryDirectory() as temp, webdriver.Chrome(
             service=_resolve_chrome_service(), options=options) as driver:
+        verify_receipts(driver)
         verify_mixed_forms(driver)
         verify_additional_fields(driver, Path(temp))
         for confirmed in (False, True):

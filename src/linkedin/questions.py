@@ -9,6 +9,7 @@ from pathlib import Path
 
 from selenium.common.exceptions import ElementNotInteractableException, ElementClickInterceptedException, NoSuchElementException
 from selenium.webdriver.common.by import By
+from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.remote.webelement import WebElement
 from selenium.webdriver.support.ui import Select
 from src.utils.interaction import before_action
@@ -187,8 +188,11 @@ class Question:
         elif self.kind == "select":
             Select(self.field).select_by_visible_text(answer)
         else:
-            self.field.clear()
-            self.field.send_keys(answer)
+            # 受控文本框清空后可能被框架恢复旧值。直接选中并替换，不经过空白状态。
+            if self.current():
+                self.field.send_keys(Keys.CONTROL, "a", Keys.NULL, answer)
+            else:
+                self.field.send_keys(answer)
         return self.current() == answer
 
 

@@ -45,14 +45,6 @@ function render(s) {
   $("stop").hidden = !active;
   $("stop").disabled = s.state==="stopping";
   $("resume").hidden = s.state!=="paused";
-  const pending=s.approval;
-  $("approval").hidden=!pending || s.state!=="running";
-  if(pending){
-    $("candidateJob").textContent=pending.title+" / "+pending.company+" · "+pending.job_id+" · 简历 "+pending.resume;
-    const decide=approve=>sync("decide",{id:s.id,token:pending.token,approve});
-    $("approve").onclick=()=>decide(true);
-    $("decline").onclick=()=>decide(false);
-  }
   const finished = {target:"已达标", exhausted:"职位已查完", quota:"今日额度已用完"};
   $("badge").textContent = finished[s.finish_reason] || states[s.state];
   $("result").hidden = s.state!=="done";
@@ -195,11 +187,11 @@ for(const tab of document.querySelectorAll("[data-site]")) tab.onclick=()=>{
 $("form").onsubmit=e=>{
   e.preventDefault();
   const plan=readPlan();
-  const start=()=>sync("start",plan);
+  const start=()=>sync("start",{...plan,automaticSubmit:plan.submit});
   if(!plan.submit) return start();
   ask("确认启动真实投递？",names[site]+(plan.headless?" · 无头":" · 有头")+" · "+duration(plan.hours)+" · 最多 "+plan.target+" 份\n"+
     plan.keywords.join(" → ")+"\n\n首次使用的简历版本可能上传为 Resume.pdf。"+
-    (site==="linkedin"?"先重试近七天已通过评分的技术故障岗位，再搜索新职位。每份申请在审阅页等待你确认。":"JobsDB 会附带求职信并自动提交。")+"关闭网页后任务仍在后台运行。",start);
+    (site==="linkedin"?"先重试近七天已通过评分的技术故障岗位，再搜索新职位。核验通过后自动提交，不再逐份询问。收到回执后自动关闭成功弹窗。":"JobsDB 会附带求职信并自动提交。")+"关闭网页后任务仍在后台运行。",start);
 };
 $("stop").onclick=()=>sync("stop",{id:last.id});
 $("resume").onclick=()=>sync("resume",{id:last.id});

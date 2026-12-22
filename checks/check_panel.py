@@ -323,6 +323,15 @@ class PanelTests(unittest.TestCase):
                     response.read()
                     client.close()
                     self.assertEqual(response.status, expected)
+                # 已打开的旧面板仍提示逐份确认，不能直接进入自动提交。
+                client = HTTPConnection("127.0.0.1", server.server_port, timeout=2)
+                old = dict(PLAN, platform="linkedin", hours=168, submit=True)
+                client.request("POST", "/api/start", json.dumps(old),
+                               {"Content-Type": "application/json", "X-Panel": "local"})
+                response = client.getresponse()
+                self.assertEqual(response.status, 400)
+                response.read()
+                client.close()
                 for extra, expected in [({}, 403), ({"X-Panel":"local","Origin":"https://example.org"}, 403),
                                         ({"X-Panel":"local","Host":"bad.test"}, 403), ({"X-Panel":"local"}, 200)]:
                     client = HTTPConnection("127.0.0.1", server.server_port, timeout=2)

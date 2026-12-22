@@ -120,7 +120,8 @@ class LinkedInTests(unittest.TestCase):
             field.send_keys.side_effect = attach
             with patch("src.linkedin.review.scraper") as dom:
                 dom.easy_apply_button.return_value = Mock(text="Easy Apply")
-                dom.dialog_step.side_effect = [(dialog, "Review", button), (dialog, "Submit application", finish)]
+                final = (dialog, "Submit application", finish)
+                dom.dialog_step.side_effect = [(dialog, "Review", button), final, final]
                 dom.step_key.side_effect = lambda dialog, label: (label,)
                 dom.changed_step.return_value = True
                 dom.needs_input.return_value = False

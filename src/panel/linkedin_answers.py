@@ -1,5 +1,6 @@
 """LinkedIn 专用答题器。敏感事实只读本地确认表，技术题可用面板选择的模型。"""
 from collections.abc import Callable
+from datetime import date
 import json
 from pathlib import Path
 import re
@@ -82,7 +83,41 @@ class LinkedInAnswers:
         self.report(f"雇主问题 · {kind} · {label} · {question[:160]}")
         return result
 
+    def confirmed_field(self, question: str, options: list[str], kind: str) -> str | None:
+        """跨岗位复用用户明确提供的事实。限定题型、完整题干和选项，不套用相近技术。"""
+        text = question.casefold().replace("’", "'").strip("* ?.")
+        if kind in {"number", "text"}:
+            years = re.fullmatch(
+                r"how many years of (?:work )?experience do you (?:currently )?have (?:with|in) (.+)", text)
+            if years:
+                topic = years[1].removesuffix(" (programming language)")
+                value = self.preferences.get("skill_years", {}).get(topic)
+                if type(value) is int and value >= 0:
+                    return str(value)
+        if kind not in {"select", "radio"}:
+            return None
+        language = re.fullmatch(r"what is your level of proficiency in ([a-z ]+)", text)
+        if language:
+            level = self.preferences.get("language_levels", {}).get(language[1])
+            if isinstance(level, str):
+                matches = [o for o in options if o.casefold() == level.casefold()]
+                return matches[0] if len(matches) == 1 else None
+        degree = re.fullmatch(
+            r"have you completed the following level of education: (bachelor|master)'s degree", text)
+        if degree:
+            for item in self.profile.get("education_details", []):
+                year = item.get("year_of_completion")
+                name = str(item.get("education_level", "")).casefold()
+                if (type(year) is int and 1900 <= year < date.today().year
+                        and name.startswith(degree[1] + " of ")
+                        and not re.search(r"expected|in progress|candidate", name)):
+                    return next((o for o in options if o.casefold() == "yes"), None)
+        return None
+
     def resolve(self, question: str, options: list[str], kind: str) -> str | list[str] | None:
+        confirmed = self.confirmed_field(question, options, kind)
+        if confirmed is not None:
+            return confirmed
         explicit = profile_answer(self.profile, question, options, kind)
         if explicit is not None:
             return explicit

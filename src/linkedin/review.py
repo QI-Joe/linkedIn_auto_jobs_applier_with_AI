@@ -75,7 +75,7 @@ def submit(driver: WebDriver, history: JobHistory, job: Job, button: WebElement,
         return "SKIPPED"
     try:
         button.click()
-        WebDriverWait(driver, 15).until(scraper.sent_notice)
+        WebDriverWait(driver, 15, ignored_exceptions=(StaleElementReferenceException,)).until(scraper.sent_notice)
         require_job(driver.current_url, job)
     except (WebDriverException, ValueError):
         return "UNKNOWN"
@@ -89,7 +89,7 @@ class ReviewTrace:
     report: Callable[[str], None] = print
     stage: str = "职位页"
     reason: str = ""
-    confirm: Callable[[], bool] | None = None
+    verify_retry: bool = False
     retryable: bool = False
 
     def stop(self, message: str, *, technical: bool = False) -> str:
@@ -151,7 +151,7 @@ def _advance(driver: WebDriver, history: JobHistory, package: Package,
     before_action()
     driver.get(job.link)
     wait = WebDriverWait(driver, 15)
-    if cache_only and trace.confirm:
+    if trace.verify_retry:
         if job.title.casefold() not in driver.title.casefold():
             return trace.stop("重试时职位标题已变化或无法核实")
         if scraper.sent_notice(driver):
@@ -187,16 +187,15 @@ def _advance(driver: WebDriver, history: JobHistory, package: Package,
                 return trace.stop("未能核实审阅页的附加勾选项")
             if not action_ready(driver, button, label) or scraper.needs_input(dialog):
                 return trace.stop("提交按钮不可用或仍有无效字段")
-            if trace.confirm:
-                original = dialog.text
-                if not trace.confirm():
-                    return trace.stop("未获得本次提交确认，未发送")
-                before_action()
-                require_job(driver.current_url, job)
-                current = scraper.dialog_step(driver)
-                if (not current or current[2] != button or current[1] != label or current[0].text != original
-                        or scraper.needs_input(current[0]) or not action_ready(driver, button, label)):
-                    return trace.stop("确认期间审阅页有变化，未提交")
+            # 等待期间页面可能重绘，不能把旧按钮用于变化后的申请。
+            original = dialog.text
+            before_action()
+            require_job(driver.current_url, job)
+            current = scraper.dialog_step(driver)
+            if (not current or current[2] != button or current[1] != label or current[0].text != original
+                    or scraper.needs_input(current[0]) or not action_ready(driver, button, label)
+                    or any(c.is_selected() for c in current[0].find_elements(By.CSS_SELECTOR, 'input[type="checkbox"]'))):
+                return trace.stop("提交前审阅页有变化，未提交")
             return submit(driver, history, job, button, daily_limit, guard)
 
         resume = scraper.resume_step(dialog)

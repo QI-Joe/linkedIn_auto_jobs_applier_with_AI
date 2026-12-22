@@ -6,7 +6,6 @@ from datetime import datetime
 import json
 from pathlib import Path
 from threading import Event, RLock, Thread
-from time import monotonic
 from uuid import uuid4
 
 from src.panel.screening import Decision
@@ -40,9 +39,6 @@ class Task:
         self.keyword = ""
         self.retries: RetryQueue | None = None
         self.retry_id = ""
-        self.approval: dict | None = None
-        self.decided = Event()
-        self.approved = False
         self.events = deque(maxlen=80)
         self.finish_reason = ""
         self.audit_path: Path | None = None
@@ -60,42 +56,11 @@ class Task:
             scores = [value for value in self.scores.values() if value.score is not None]
             return dict(id=self.id, plan=asdict(self.plan), state=self.state, keyword=self.keyword,
                         events=list(self.events), found=len(self.found), finish_reason=self.finish_reason,
-                        approval=self.approval,
                         scored=len(scores), passed=sum(item.passed for item in scores),
                         unscored=len(self.scores) - len(scores),
                         followups=list(self.followups.values()),
                         audit_file=str(self.audit_path) if self.audit_path else "",
                         **self.counts)
-
-    def confirm_submission(self, job: Job, resume: str, refresh: Callable[[], None]) -> bool:
-        """只对本次审阅有效，等待期间可停止，超时未确认则留给人工。"""
-        with self.lock:
-            self.check()
-            self.decided.clear()
-            self.approved = False
-            self.approval = dict(token=uuid4().hex, job_id=job.get_platform_data("job_id"),
-                                 company=job.company, title=job.title, resume=resume)
-            self.note("审阅完成，等待确认这份 LinkedIn 申请，5 分钟未确认将跳过")
-        try:
-            deadline = monotonic() + 300
-            while monotonic() < deadline:
-                self.check()
-                refresh()
-                if self.decided.wait(min(1, max(0, deadline - monotonic()))):
-                    self.check()
-                    return self.approved and monotonic() < deadline
-            return False
-        finally:
-            with self.lock:
-                self.approval = None
-
-    def decide(self, data: dict) -> None:
-        with self.lock:
-            if (not self.approval or self.state != "running" or self.decided.is_set()
-                    or data.get("token") != self.approval["token"] or type(data.get("approve")) is not bool):
-                raise ValueError("申请已变化，请刷新并重新核对")
-            self.approved = data["approve"]
-            self.decided.set()
 
     def note(self, message: str, kind: str = "info") -> None:
         with self.lock:
@@ -283,8 +248,6 @@ class Engine:
                 self.closing = True
                 if self.task:
                     self.task.stop()
-            elif action == "decide" and self.task:
-                self.task.decide(data)
             elif action == "stop" and self.task:
                 self.task.stop()
             elif action == "resume" and self.task:

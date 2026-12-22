@@ -2,7 +2,6 @@
 from datetime import datetime, timezone, timedelta
 import json
 from pathlib import Path
-from threading import Event, Thread
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock, patch
@@ -54,6 +53,27 @@ class ProfileTests(TestCase):
                                        [], "text"), "3")
         self.resolver.client.invoke.assert_not_called()
 
+
+    def test_user_confirmed_fields_and_completed_degree(self) -> None:
+        self.resolver.preferences = {
+            "skill_years": {"agent development": 4, "python": 5},
+            "language_levels": {"english": "Professional"}}
+        self.resolver.profile["education_details"] = [
+            {"education_level": "Bachelor of Science", "year_of_completion": 2020},
+            {"education_level": "Master of Science", "year_of_completion": 2099}]
+        ask = "How many years of work experience do you have with {}?"
+        for topic, answer in [("Python (Programming Language)", "5"), ("Python", "5"),
+                              ("Agent Development", "4"), ("Agent Development in finance", None),
+                              ("Python and SQL", None)]:
+            self.assertEqual(self.resolver(ask.format(topic), [], "text"), answer)
+        level = "What is your level of proficiency in English?"
+        self.assertEqual(self.resolver(level, ["Conversational", "Professional"], "select"), "Professional")
+        self.assertIsNone(self.resolver(level, ["Conversational", "Native or bilingual"], "select"))
+        degree = "Have you completed the following level of education: {}?"
+        for name, answer in [("Bachelor's Degree", "Yes"), ("Bachelor’s Degree", "Yes"),
+                             ("Master's Degree", None), ("Bachelor's Degree in Finance", None)]:
+            self.assertEqual(self.resolver(degree.format(name), ["Yes", "No"], "radio"), answer)
+        self.resolver.client.invoke.assert_not_called()
 
     def test_residence_and_bounded_levels(self) -> None:
         from src.linkedin.questions import Question
@@ -157,32 +177,12 @@ class SearchTests(TestCase):
                 self.assertEqual(task.counts["skipped"], 1-scored)
                 self.assertFalse(task.followups)
 
-    def test_single_use_approval(self) -> None:
+    def test_no_pending_decision(self) -> None:
         engine = Engine(Mock())
         task = engine.task = Task(self.plan, engine.cycle)
-        ready = Event()
-        results = []
-        def request() -> None:
-            results.append(task.confirm_submission(job("123"), "Software", ready.set))
-        worker = Thread(target=request, daemon=True)
-        worker.start()
-        self.assertTrue(ready.wait(2))
-        pending = engine.status()["approval"]
-        data = {"id": task.id, "token": pending["token"], "approve": True}
-        with self.assertRaises(ValueError):
-            engine.command("decide", dict(data, token="old"))
-        engine.command("decide", data)
-        worker.join(2)
-        self.assertEqual(results, [True])
-        self.assertIsNone(engine.status()["approval"])
-        with self.assertRaises(ValueError):
-            engine.command("decide", data)
-
-    def test_timeout_cannot_approve(self) -> None:
-        task = Task(self.plan, pipeline.cycle)
-        with patch("src.panel.runner.monotonic", side_effect=[0, 301]):
-            self.assertFalse(task.confirm_submission(job("123"), "AI", Mock()))
-        self.assertIsNone(task.approval)
+        self.assertNotIn("approval", engine.status())
+        with self.assertRaisesRegex(ValueError, "无效操作"):
+            engine.command("decide", {"id": task.id, "approve": True})
 
     def test_unverified_goes_to_followup_once(self) -> None:
         task = Task(self.plan, pipeline.cycle)
