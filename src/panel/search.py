@@ -25,6 +25,9 @@ def same_search(expected: str, actual: str) -> bool:
     if (after.scheme, after.netloc, after.path.rstrip("/")) != (before.scheme, before.netloc, before.path.rstrip("/")):
         return False
     params = parse_qs(after.query, keep_blank_values=True)
+    if before.hostname == "hk.jobsdb.com":
+        # JobsDB 会移除首页的 page=1。显式空值、重复页码和后续页仍需严格匹配。
+        params.setdefault("page", ["1"])
     # 已登录的搜索页可能清掉默认 location，只放行省略，不接受换成其他地点。
     params.setdefault("location", ["Hong Kong"])
     return all(params.get(k, ["0"] if k == "start" else []) == v

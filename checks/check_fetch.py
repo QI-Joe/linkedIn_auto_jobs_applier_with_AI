@@ -1,10 +1,15 @@
 """不访问真实页面。验证异步导航时不能串岗或把缩略内容传给模型。"""
+from collections.abc import Callable
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from checks.check_panel import job
-from src.panel.browser import inspect_page, read_detail
-from src.panel.search import address
+from selenium.common.exceptions import TimeoutException
+
+from checks.panel_smoke import LIST
+from src.panel.browser import Listing, inspect_page, listing, read_detail
+from src.panel.runner import Pause, Task
+from src.panel.search import address, same_search
 from src.panel.config import Plan
 
 
@@ -67,3 +72,51 @@ class DetailTests(TestCase):
             self.assertIsNone(inspect_page(self.driver, "jobsdb", expected))
         self.driver.current_url = expected
         self.assertEqual(inspect_page(self.driver, "jobsdb", expected), "jobs")
+
+
+class JobsDBListingTests(TestCase):
+    def setUp(self) -> None:
+        plan = Plan.parse(dict(platform="jobsdb", keywords=["AI engineering"], hours=336, target=1))
+        self.task = Task(plan, lambda _: None)
+        self.task.keyword = plan.keywords[0]
+        self.first = address(plan, self.task.keyword, 1)
+        self.normalized = "https://hk.jobsdb.com/ai-engineering-jobs?daterange=14"
+        self.driver = Mock(current_url=self.normalized, title="AI Engineering Jobs", page_source=LIST)
+        self.driver.execute_script.side_effect = lambda script: True if "readyState" in script else "Jobs"
+
+    def test_jobsdb_omits_default_page_only(self) -> None:
+        self.assertTrue(same_search(self.first, self.normalized))
+        self.assertTrue(same_search(self.first, self.normalized + "&jobId=123"))
+        second = address(self.task.plan, self.task.keyword, 2)
+        self.assertFalse(same_search(second, self.normalized))
+        self.assertTrue(same_search(second, self.normalized + "&page=2"))
+        for actual in (self.normalized + "&page=", self.normalized + "&page=0",
+                       self.normalized + "&page=1&page=2", second, self.normalized.split("?")[0],
+                       self.normalized.replace("14", "7"), self.normalized.replace("ai-", "ml-")):
+            self.assertFalse(same_search(self.first, actual), actual)
+
+    def test_normalized_first_page_reaches_card_parser(self) -> None:
+        # 将等候限制为两次真实解析。首页 URL 缺 page 时仍须连续读到相同卡片。
+        def two_polls(ready: Callable[[Mock], Listing | None]) -> Listing | None:
+            self.assertIsNone(ready(self.driver))
+            return ready(self.driver)
+
+        with patch("src.panel.browser.WebDriverWait") as wait:
+            wait.return_value.until.side_effect = two_polls
+            result = listing(self.driver, self.task, 1)
+        self.assertIsNotNone(result)
+        self.assertEqual([card.get_platform_data("job_id") for card in result.cards], ["123"])
+        self.driver.get.assert_called_once_with(self.first)
+
+    def test_timeout_explains_location_or_missing_cards(self) -> None:
+        def expire(ready: Callable[[Mock], Listing | None]) -> None:
+            self.assertIsNone(ready(self.driver))
+            raise TimeoutException()
+
+        with patch("src.panel.browser.WebDriverWait") as wait:
+            wait.return_value.until.side_effect = expire
+            with self.assertRaisesRegex(Pause, "第 2 页.*地址"):
+                listing(self.driver, self.task, 2)
+            self.driver.page_source = "<main>Unknown layout</main>"
+            with self.assertRaisesRegex(Pause, "第 1 页.*卡片"):
+                listing(self.driver, self.task, 1)

@@ -88,17 +88,20 @@ def listing(driver: WebDriver, task: Task, page: int) -> Listing:
     target = address(task.plan, task.keyword, page)
     driver.get(target)
     previous = None
+    waiting_for = "页面尚未加载完成"
 
     def ready(browser: WebDriver) -> Listing | None:
-        nonlocal previous
+        nonlocal previous, waiting_for
         task.check()
         text = inspect_page(browser, site, target)
         if text is None:
+            waiting_for = "搜索地址与任务不符，请核对关键词、日期范围和页码"
             previous = None
             return None
         # 旧 DOM 或加载中的空占位不能被当成末页。等待卡片身份和申请状态稳定。
         if not browser.execute_script("""return document.readyState === 'complete' &&
             !document.querySelector('main[aria-busy="true"], [componentkey="SearchResultsMainContent"][aria-busy="true"]')"""):
+            waiting_for = "搜索页仍在加载"
             previous = None
             return None
         markup = browser.page_source
@@ -108,6 +111,7 @@ def listing(driver: WebDriver, task: Task, page: int) -> Listing:
             cards = parse_listing(browser.current_url, markup)
         except ValueError:
             if not empty:
+                waiting_for = "未识别到职位卡片或明确的空结果提示，请核对列表结构"
                 previous = None
                 return None
             cards = []
@@ -116,6 +120,7 @@ def listing(driver: WebDriver, task: Task, page: int) -> Listing:
         identity = tuple((j.get_platform_data("job_id"), j.title, j.company, j.apply_method,
                           j.date_posted, j.get_platform_data("card_text")) for j in cards)
         if identity != previous:
+            waiting_for = f"已识别 {len(cards)} 张卡片，尚未连续读到相同的列表"
             previous = identity
             return None
         return Listing(cards, not cards or last_page(markup))
@@ -123,6 +128,8 @@ def listing(driver: WebDriver, task: Task, page: int) -> Listing:
     try:
         return WebDriverWait(driver, 16).until(ready)
     except TimeoutException:
+        if site == "jobsdb":
+            raise Pause(f"JobsDB 第 {page} 页等待超时，{waiting_for}") from None
         raise Pause("无法识别稳定的职位列表，请核对登录和页面结构") from None
 
 

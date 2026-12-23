@@ -139,6 +139,10 @@ def run(driver: webdriver.Chrome, output: Path, site: str, failure: str = "") ->
             markup = delayed_page(site, failure)
             label = "detail-loading"
         else:
+            if site == "jobsdb":
+                # 真实站点会将首页规范化，保留日期筛选并移除默认页码。
+                url = target.removesuffix("&page=1")
+                assert url != target and "daterange=14" in url
             markup = LIST if site == "jobsdb" else LI.split("<a href")[0]
             markup += '<button disabled aria-label="Next page">Last page</button>'
             label = "listing"

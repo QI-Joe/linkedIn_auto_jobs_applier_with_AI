@@ -86,6 +86,23 @@ git diff --stat HEAD...local-bundle/hk-harness
 
 在另一台电脑的最新代码上另建集成分支。若没有环境提交，先挑选 `4635ce7`，再挑选功能提交。若已有等效环境，只合并功能提交并单独核对新增的 PDFium 锁。独立 Resume Matcher、密钥、经历、Chrome 资料、历史库、证据页面均不在 Git 包内。
 
+## 2026-12-23 追加修复 · JobsDB 首页等待超时
+
+本修复基于 `d50096b`。跨机挑选提交时，在 `ebabdb4` 后一并合入本次 JobsDB 首页修复。前一版将原先用于 LinkedIn 的搜索地址校验接到了 JobsDB，测试页面一直保留请求里的 `page=1`，因此漏掉了首页自动移除这个参数的行为。
+
+复现时，JobsDB 搜索从 `/ai-engineering-jobs?daterange=14&page=1` 变为 `/ai-engineering-jobs?daterange=14`。日期和关键词相同。原来的 `panel.search.same_search` 每次都返回 False，导致 `panel.browser.listing` 在解析卡片前就退出本轮轮询。16 秒后只显示笼统的列表错误。
+
+现在仅对香港 JobsDB 将缺失的 page 解释为第一页。第二页及以后必须显式匹配页码。空页码、重复页码、换关键词、日期变化或缺失仍然拦截。两次连续的卡片校验和独立的站点验证拦截均保留。JobsDB 超时会指出页码和最后等待的条件，包括地址、页面加载、缺卡片或卡片变化。LinkedIn 登录与审批逻辑未修改。
+
+复测命令在项目根目录运行。第二条使用本机 Chrome 和虚构表单，不访问招聘账号。
+
+```powershell
+& $py -X utf8 -m unittest -q checks.check_fetch checks.check_panel checks.check_linkedin_forms checks.check_runtime checks.check_harness
+& $py -X utf8 -m checks.check_fetch_smoke
+```
+
+原版新增的三项回归检查均失败。修复后 72 项相关测试通过。本地 Chrome 用省略首页页码的地址进行了两轮，均从列表进入详情、全文评分、问答、资料、审阅和模拟回执。仅验证网址时，实际浏览器记录中的两个地址均通过新校验。独立的线上无头检查遇到 Cloudflare，已停止。仍未确认在线卡片和真实账号的完整流程。请勿将真实岗位页面、浏览器历史或含账号信息的截图加入 Git。
+
 ## 首次排查
 
 | 现象 | 首先检查 |
