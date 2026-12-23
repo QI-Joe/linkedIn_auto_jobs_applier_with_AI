@@ -11,6 +11,8 @@ from src.panel import browser
 from src.panel.config import DAILY_LIMIT
 from src.panel.models import Screen
 from src.panel.runner import Pause, QuotaReached, Task
+from src.panel.retries import RetryQueue
+from src.utils.interaction import pacing
 from src.panel.screening import Decision
 from src.panel.search import expiry
 from src.preparation.attachments import CacheConflict
@@ -156,11 +158,20 @@ def process(task: Task, driver: WebDriver, db: JobHistory, screen: Screen,
         task.record(key, "matched")
         return
 
+    deliver(task, driver, db, job, decision, deadline)
+
+
+def deliver(task: Task, driver: WebDriver, db: JobHistory, job: Job,
+            decision: Decision, deadline: datetime | None) -> None:
+    plan = task.plan
+    key = job.get_platform_data("job_id")
+
     def guard() -> None:
         task.check()
         if deadline and deadline <= datetime.now(timezone.utc):
             raise ValueError("已超出发布时间范围")
 
+    from src.jobsdb.text_application import DocumentCheck
     from src.panel.apply import Review, send
     from src.panel.documents import LetterCheckError
     try:
@@ -175,7 +186,15 @@ def process(task: Task, driver: WebDriver, db: JobHistory, screen: Screen,
         result = Review("申请依赖的本机文件缺失，请核对职位材料及问答配置")
     except (TimeoutException, ValueError) as exc:
         browser.inspect_page(driver, plan.platform)
-        result = "NEEDS_REVIEW"
+        result = Review("页面等待超时", True) if isinstance(exc, TimeoutException) else "NEEDS_REVIEW"
+    if task.retries:
+        if isinstance(result, Review) and result.retryable:
+            if task.retries.schedule(key, decision, datetime.now(timezone.utc)):
+                task.note(f"{key} · 提交前技术故障，下轮优先复核（最多 3 次）", "warn")
+            else:
+                task.note(f"{key} · 未继续排队，需手动核对", "warn")
+        else:
+            task.retries.close(key)
     if result == "SUCCESS":
         task.record(key, "sent")
         task.note(f"已提交 · {key} {job.title} / {job.company}", "ok")
@@ -193,6 +212,34 @@ def process(task: Task, driver: WebDriver, db: JobHistory, screen: Screen,
         task.note(f"待核对 · {key} {job.title} · {reason}", "warn")
 
 
+def retry_first(task: Task, driver: WebDriver, db: JobHistory) -> None:
+    queue = task.retries = RetryQueue(db)
+    now = datetime.now(timezone.utc)
+    queue.import_previous(now)
+    pending = queue.pending(now)
+    task.note(f"近七天有 {len(pending)} 个技术故障岗位，按原评分从高到低复核")
+    for item in pending:
+        if task.complete():
+            break
+        check_budget(task, db)
+        if item.key in task.seen or not queue.claim(item.key, task.id):
+            continue
+        job = db.get("linkedin", item.key)
+        if not job or not onsite_eligible(job):
+            queue.close(item.key)
+            continue
+        with task.lock:
+            task.preview.bind(item.key)
+        task.retry_id = item.key
+        task.keyword = "优先重试"
+        task.observe({item.key})
+        task.explain(job, item.decision)
+        try:
+            deliver(task, driver, db, job, item.decision, item.expires)
+        finally:
+            task.retry_id = ""
+
+
 def cycle(task: Task) -> None:
     db = JobHistory(DEFAULT_HISTORY)
     check_budget(task, db)
@@ -202,8 +249,12 @@ def cycle(task: Task) -> None:
         if task.plan.model == "harness":
             raise Pause("请核对 env/harness_profile.json 和 OpenRouter 密钥配置") from None
         raise Pause(f"模型初始化失败（{type(exc).__name__}），请检查所选模型的 API Key") from None
-    with browser.open_browser(headless=task.plan.headless) as driver:
+    with browser.open_browser(headless=task.plan.headless) as driver, pacing(task.cancel, task.check):
         driver.set_page_load_timeout(35)
+        if task.plan.platform == "linkedin" and task.plan.submit:
+            retry_first(task, driver, db)
+            if task.complete():
+                return
         for word in task.plan.keywords:
             with task.lock:
                 task.keyword = word

@@ -6,6 +6,7 @@ from selenium.common.exceptions import StaleElementReferenceException
 from selenium.webdriver.common.by import By
 from selenium.webdriver.remote.webdriver import WebDriver
 from selenium.webdriver.remote.webelement import WebElement
+from src.utils.interaction import before_action
 
 
 # 部分版本会在按钮回调里创建未挂到 DOM 的 file input 并立即 click。
@@ -60,6 +61,7 @@ def resume_picker(driver: WebDriver, dialog: WebElement, suffix: str) -> Iterato
         yield None
         return
     # Chrome 在未识别的页面实现下也不能弹出系统文件对话框。
+    before_action()
     driver.execute_cdp_cmd("Page.setInterceptFileChooserDialog", {"enabled": True})
     try:
         result = driver.execute_script(_CAPTURE, buttons[0])

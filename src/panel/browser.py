@@ -18,6 +18,7 @@ from src.jobsdb.scraper import already_applied, detail_panel
 from src.panel.runner import Pause, Task
 from src.panel.search import address, same_search
 from src.utils.job import Job
+from src.utils.interaction import before_action
 
 
 def open_browser(*, headless: bool) -> WebDriver:
@@ -86,6 +87,7 @@ def last_page(markup: str) -> bool:
 def listing(driver: WebDriver, task: Task, page: int) -> Listing:
     site = task.plan.platform
     target = address(task.plan, task.keyword, page)
+    before_action()
     driver.get(target)
     previous = None
     waiting_for = "页面尚未加载完成"
@@ -208,6 +210,7 @@ def read_detail(browser: WebDriver, card: Job, url: str) -> Job | None:
 def detail(driver: WebDriver, task: Task, page: int, card: Job) -> Job | None:
     key = card.get_platform_data("job_id")
     url = card.link if card.platform == "jobsdb" else address(task.plan, task.keyword, page, key)
+    before_action()
     driver.get(url)
     previous = None
     stable = 0

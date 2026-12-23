@@ -171,9 +171,11 @@ def run_case(driver: webdriver.Chrome, root: Path, case: str, output: Path) -> N
         messages.append(message)
         capture("checked")
 
-    def short_wait(browser: webdriver.Chrome, seconds: float) -> WebDriverWait:
+    def short_wait(browser: webdriver.Chrome, seconds: float,
+                   *, ignored_exceptions: tuple[type[Exception], ...] = ()) -> WebDriverWait:
         # 仅缩短故意不换页、故意丢失回执两例的超时，其他场景走真实等待。
-        return WebDriverWait(browser, 3 if case in {"stuck", "unknown"} else seconds)
+        return WebDriverWait(browser, 3 if case in {"stuck", "unknown"} else seconds,
+                             ignored_exceptions=ignored_exceptions)
 
     url = "data:text/html;charset=utf-8," + quote(MARKUP.replace("SCENARIO", case))
     with patch.object(driver, "get", lambda _: navigate(url)), \

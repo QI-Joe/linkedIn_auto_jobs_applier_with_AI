@@ -13,6 +13,7 @@ from src.jobsdb.jobsdb_easy_applier import JobsDBEasyApplier
 from src.jobsdb.preparation import fill_questions
 from src.jobsdb.scraper import apply_link, attachments_visible, checked_continue, detail_panel, profile_visible, step
 from src.utils.job import Job
+from src.utils.interaction import before_action
 
 
 def pick_answers(questions: list[dict], answers: dict) -> list[list[str]]:
@@ -44,6 +45,7 @@ def fill_confirmed(driver: WebDriver, job_id: str, page: str, form: WebElement,
         controls = form.find_elements(By.NAME, q["field"])
         if q["type"] == "select" and len(controls) == 1:
             selector = Select(controls[0])
+            before_action()
             selector.select_by_visible_text(selected[0])
             if selector.first_selected_option.text.strip() != selected[0]:
                 raise ValueError("页面未确认下拉答案")
@@ -56,6 +58,7 @@ def fill_confirmed(driver: WebDriver, job_id: str, page: str, form: WebElement,
             if not label or " ".join(label.text.split()) != " ".join(option.split()):
                 raise ValueError("页面上的选项已改变")
             if control.is_selected() != (option in selected) and (q["type"] == "checkbox" or option in selected):
+                before_action()
                 label.click()
         if [c.is_selected() for c in controls] != [opt in selected for opt in q["options"]]:
             raise ValueError("页面未确认选项")
@@ -92,6 +95,7 @@ def open_draft(bot: JobsDBEasyApplier, job: Job) -> None:
         panel = detail_panel(browser)
         link = apply_link(panel) if panel else None
         return link if bot._confirmed_button(link, job_id) else False
+    before_action()
     link = WebDriverWait(driver, 12).until(ready)
     existing = set(driver.window_handles)
     link.click()

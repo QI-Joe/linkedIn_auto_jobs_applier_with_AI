@@ -1,12 +1,13 @@
 """只打开本机 data: 页面，把两站从列表到回执的模拟流程写进临时库。"""
 from contextlib import nullcontext
 import os
+from datetime import datetime, timezone
 from pathlib import Path
 from shutil import copyfile, which
 from threading import Thread
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, PropertyMock, patch
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlsplit
 
 from reportlab.pdfgen.canvas import Canvas
 from selenium import webdriver
@@ -19,6 +20,7 @@ from checks.browser_smoke import LINKEDIN_SAVED
 from src.harness.screen import Assessment, Fact, Finding, Profile, Verdict
 from src.panel import pipeline
 from src.panel.config import Plan
+from src.panel.retries import RetryQueue
 from src.panel.screening import Decision
 from src.panel.runner import Engine, Task
 from src.panel.server import Server
@@ -174,8 +176,14 @@ def offline_service() -> Service:
     return Service(str(drivers[-1]))
 
 
-def verify(driver: WebDriver, temp: Path, platform: str) -> None:
-    history = JobHistory(temp / "mock.sqlite3")
+def verify(driver: WebDriver, temp: Path, platform: str, retry: bool = False) -> None:
+    history = JobHistory(temp / ("retry.sqlite3" if retry else "mock.sqlite3"))
+    if retry:
+        item = Job("Engineer", "Example", "Hong Kong", "https://www.linkedin.com/jobs/view/42/",
+                   "Easy Apply", "linkedin", platform_specific_data={"job_id": "42"})
+        history.save([item], "sample")
+        RetryQueue(history).schedule("42", Decision(9, "pass", "engineering", "Software"),
+                                     datetime.now(timezone.utc))
     resume = temp / "document_folder" / "Resume.pdf"
     checksum = digest(resume)
     from src.preparation.attachments import UploadRecord
@@ -186,16 +194,37 @@ def verify(driver: WebDriver, temp: Path, platform: str) -> None:
     else:
         # LinkedIn 仍从 B 版路径读取。只在虚构数据的临时目录里提供文件。
         copyfile(resume, resume.with_name(DOCUMENT_STYLE["B"][0] + ".pdf"))
+    target_count = 2 if platform == "linkedin" and not retry else 1
+    closed = []
     navigate = driver.get
     url = ""
 
     def local_page(target: str) -> None:
         nonlocal url
+        if "/jobs/view/" in url:
+            assert driver.title == "CLOSED", (url, driver.title)
+            closed.append(url.split("/")[-2])
         url = target
         if platform == "jobsdb":
             markup = DETAIL if "/job/123" in url else LIST
         else:
-            markup = LINKEDIN_SAVED.replace(".docx", ".pdf") if "/jobs/view/" in url else LI
+            selected = parse_qs(urlsplit(url).query).get("currentJobId", ["42"])[0]
+            card = LI[LI.index('<div role="button"'):LI.index("</section>")]
+            markup = LI.replace("</section>", card.replace("ref-42", "ref-43") + "</section>", 1)
+            markup = markup.replace("/view/42/", f"/view/{selected}/")
+            if "/jobs/view/" in url:
+                markup = LINKEDIN_SAVED.replace(".docx", ".pdf").replace(
+                    "<h3>Your application was sent</h3>", "<h3>Your application was sent to Example!</h3>"
+                    "<button aria-label=Dismiss></button><button>Update profile</button>")
+                markup += """<script>document.addEventListener('click', e=>{
+                    if(e.target.matches('button[aria-label=Dismiss]')){
+                        e.target.closest('[data-testid=dialog]').remove(); document.title='CLOSED';
+                    }
+                    if(e.target.innerText==='Update profile') document.title='WRONG';
+                });</script>"""
+            if retry:
+                assert "/jobs/view/42/" in url
+                markup = "<title>Engineer | Example | LinkedIn</title>" + markup
         navigate("data:text/html;charset=utf-8," + quote(markup))
 
     def current() -> str:
@@ -207,7 +236,7 @@ def verify(driver: WebDriver, temp: Path, platform: str) -> None:
 
     jobsdb = platform == "jobsdb"
     plan = Plan.parse(dict(platform=platform, hours=336 if jobsdb else 1,
-                           keywords=["AI engineering"], target=1, submit=True,
+                           keywords=["AI engineering"], target=target_count, submit=True,
                            model="harness" if jobsdb else "deepseek", draft=jobsdb))
     decision = Decision(9, "技能匹配", "engineering", "Software")
     profile = Profile(prefer=["Python"], avoid=[], facts={
@@ -238,21 +267,29 @@ def verify(driver: WebDriver, temp: Path, platform: str) -> None:
              checksum if "Resume.pdf" in row.text else "different")):
         # 用本地模拟页验证 Chrome 截图能力及只读接口，不保存图像。
         if platform == "linkedin":
-            local_page("https://www.linkedin.com/jobs/view/42/")
+            url = "https://www.linkedin.com/jobs/search/"
+            navigate("data:text/html,<p>preview</p>")
             task.preview.poll()
             task.preview.capture(driver, "test")
             assert task.preview.poll()["image"].startswith("/9j/")
             task.preview.clear()
         pipeline.cycle(task)
-        screen.evaluate.assert_called_once()
+        assert screen.evaluate.call_count == (0 if retry else target_count)
         assert prepare.call_count == int(jobsdb)
         assert documents.call_count == int(platform == "jobsdb")
         if platform == "jobsdb":
             check_materials(driver, LETTER)
-    assert confirm.call_count == int(platform == "linkedin")
-    assert task.counts["sent"] == 1, task.snapshot()
+    assert confirm.call_count == (0 if jobsdb else target_count)
+    assert task.counts["sent"] == target_count, task.snapshot()
+    if platform == "linkedin":
+        assert driver.title == "CLOSED", driver.title
+        assert closed == ([] if retry else ["42"]), closed
+        if not retry:
+            assert history.get(platform, "43").apply_method == "Applied"
     key = "123" if platform == "jobsdb" else "42"
     assert history.get(platform, key).apply_method == "Applied"
+    if retry:
+        assert not RetryQueue(history).pending(datetime.now(timezone.utc))
 
 
 def verify_decision_ui(driver: WebDriver) -> None:
@@ -326,6 +363,8 @@ def main() -> None:
             for site in ("jobsdb", "linkedin"):
                 verify(driver, root, site)
                 print(site, "local smoke OK")
+            verify(driver, root, "linkedin", retry=True)
+            print("linkedin priority retry local smoke OK")
         finally:
             os.chdir(previous)
 

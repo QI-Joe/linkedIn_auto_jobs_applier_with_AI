@@ -278,7 +278,7 @@ $("form").onsubmit=e=>{
         "\n\n请确认已获 JobsDB 平台授权，允许本次自动检索与真实投递。",start,"已获授权，确认投递");
     return;
   }
-  ask("确认启动真实投递？",scope+"\n\n首次使用的简历版本可能上传为 Resume.pdf。每份申请在审阅页等待你确认。关闭网页后任务仍在后台运行。",start);
+  ask("确认启动真实投递？",scope+"\n\n先复核近七天的提交前技术故障岗位，再搜索新职位。首次使用的简历版本可能上传为 Resume.pdf。每份申请在审阅页等待你确认。关闭网页后任务仍在后台运行。",start);
 };
 $("stop").onclick=()=>sync("stop",{id:last.id});
 $("resume").onclick=()=>sync("resume",{id:last.id});

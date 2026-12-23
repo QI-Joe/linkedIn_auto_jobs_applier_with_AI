@@ -8,6 +8,7 @@ from shutil import copyfile
 from tempfile import TemporaryDirectory
 
 from lxml import html
+from selenium.common.exceptions import WebDriverException
 from selenium.webdriver.common.by import By
 from selenium.webdriver.remote.webdriver import WebDriver
 from selenium.webdriver.support.ui import WebDriverWait
@@ -19,6 +20,8 @@ from src.jobsdb.resume_cache import selected_id
 from src.jobsdb.scraper import checked_continue, step
 from src.jobsdb.text_application import DocumentCheck, job_documents, require_letter, review_matches, write_letter
 from src.linkedin.questions import load_answers
+from src.linkedin.field_spec import FieldSpec
+from src.linkedin.scraper import dismiss_receipt
 from src.linkedin.review import Package, ReviewTrace, review
 from src.panel import browser
 from src.panel.config import DAILY_LIMIT
@@ -26,7 +29,7 @@ from src.panel.documents import resume_source
 from src.panel.answers import supported_answer
 from src.panel.profile_answers import load_profile, profile_answer
 from src.panel.linkedin_answers import LinkedInAnswers
-from src.panel.runner import Pause, Task
+from src.panel.runner import Pause, Stopped, Task
 from src.preparation.history import JobHistory, onsite_eligible
 from src.preparation.materials import digest
 from src.utils.job import Job
@@ -36,6 +39,7 @@ from src.utils.ui_ready import action_ready
 @dataclass(frozen=True)
 class Review:
     reason: str
+    retryable: bool = False
 
 
 def missing_questions(questions: list[dict], answers: dict) -> Review | None:
@@ -163,11 +167,22 @@ def linkedin(driver: WebDriver, db: JobHistory, job: Job, guard: Callable[[], No
             task.preview.capture(driver, f"{key} · 审阅页，等待确认")
         return task.confirm_submission(job, choice, refresh)
 
-    trace = ReviewTrace(report=report, confirm=confirm)
-    resolver = LinkedInAnswers(job.title, task.plan.model, lambda msg: task.note(f"{key} · {msg}"))
-    result = review(driver, db, package, True, DAILY_LIMIT, cache_only=False, answers=answers,
+    trace = ReviewTrace(report=report, confirm=confirm, verify_retry=task.retry_id == key)
+
+    def audit(spec: FieldSpec, outcome: str) -> None:
+        # 只记录雇主题目和约束，不落盘原始答案、联系方式或模型上下文。
+        if task.audit_path:
+            record = dict(job_id=key, outcome=outcome, **spec.payload())
+            try:
+                with task.audit_path.with_suffix(".questions.jsonl").open("a", encoding="utf8") as file:
+                    file.write(json.dumps(record, ensure_ascii=False) + "\n")
+            except OSError:
+                task.note(f"{key} · 未能写入题目记录", "warn")
+
+    resolver = LinkedInAnswers(job.title, task.plan.model, lambda msg: task.note(f"{key} · {msg}"), audit=audit)
+    result = review(driver, db, package, True, DAILY_LIMIT, cache_only=task.retry_id == key, answers=answers,
                     before_submit=guard, resolver=resolver, trace=trace)
-    return Review(trace.reason) if result == "NEEDS_REVIEW" else result
+    return Review(trace.reason, trace.retryable) if result == "NEEDS_REVIEW" else result
 
 
 def send(driver: WebDriver, db: JobHistory, job: Job, guard: Callable[[], None],
@@ -187,7 +202,16 @@ def send(driver: WebDriver, db: JobHistory, job: Job, guard: Callable[[], None],
         raise
     if result == "UNKNOWN":
         raise Pause(f"职位 {job.get_platform_data('job_id')} 提交结果未知，已锁定，请先核对回执")
-    if driver.current_window_handle != home:
-        driver.close()
-        driver.switch_to.window(home)
+    # 已入库的成功回执优先于清理错误。停止信号在下一个岗位前继续生效。
+    try:
+        if job.platform == "linkedin" and result == "SUCCESS":
+            task.preview.capture(driver, "LinkedIn · 已收到成功回执")
+            task.attachment(job, choice, dismiss_receipt(driver))
+        if driver.current_window_handle != home:
+            driver.close()
+            driver.switch_to.window(home)
+    except (WebDriverException, Stopped):
+        if result != "SUCCESS":
+            raise
+        task.note(f"{job.get_platform_data('job_id')} · 已提交，未确认窗口关闭，不重复投递", "warn")
     return result

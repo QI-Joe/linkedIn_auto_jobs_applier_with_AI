@@ -53,7 +53,11 @@ def restart_idle(current: dict) -> None:
     if current["state"] not in {"idle", "done", "stopped"}:
         raise RuntimeError("工作台还有任务，请先在面板停止，再重启服务")
     # 旧页面仍可能启动新任务，后端会再次核对 ID。
-    request("shutdown", {"id": current.get("id")})
+    try:
+        request("shutdown", {"id": current.get("id")})
+    except ConnectionResetError:
+        # 旧服务可能先退出再发送响应。仍需等端口明确拒绝连接，不重复发送关闭请求。
+        pass
     for _ in range(50):
         time.sleep(0.1)
         try:

@@ -1,11 +1,19 @@
 """读取 LinkedIn 的登录态搜索结果页。"""
 
-from selenium.common.exceptions import StaleElementReferenceException
+import re
+
+from selenium.common.exceptions import (
+    ElementClickInterceptedException, ElementNotInteractableException,
+    StaleElementReferenceException, TimeoutException,
+)
+from selenium.webdriver.common.keys import Keys
+from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.common.by import By
 from selenium.webdriver.remote.webdriver import WebDriver
 from selenium.webdriver.remote.webelement import WebElement
 
 from src.utils.utils import scroll_slow
+from src.utils.interaction import before_action
 
 
 class ListingStructureError(Exception):
@@ -162,14 +170,85 @@ def skip_follow(dialog: WebElement, company: str) -> bool:
         if name != expected:
             return False
         from src.linkedin.questions import label_for
-        target = label_for(dialog, control)
-        if target is None and not control.is_displayed():
+        if not control.is_enabled():
             return False
-        (target or control).click()
+        before_action()
+        if not control.is_selected():
+            continue
+        try:
+            # 固定页脚可能挡住标签。原生复选框支持键盘切换，按键只发送给该控件。
+            if control.is_displayed() or control.get_attribute("tabindex") == "0":
+                control.send_keys(Keys.SPACE)
+            else:
+                target = label_for(dialog, control)
+                if target is None or not target.is_displayed():
+                    return False
+                target.click()
+        except (ElementClickInterceptedException, ElementNotInteractableException):
+            return False
         if control.is_selected():
             return False
     return True
 
 
+def _success_text(text: str) -> bool:
+    # 新版可能用普通段落或多行富文本，匹配完整状态行，排除说明文字。
+    cleaned = re.sub(r"[\u200b\u2060\ufeff]", "", text)
+    return any(re.fullmatch(
+        r"(?:your )?application (?:(?:was |has been )?(?:sent|submitted)(?: to .+)?|successfully submitted)[!.]?",
+        " ".join(line.split()), re.IGNORECASE) for line in cleaned.splitlines())
+
+
+def _receipt_dialogs(driver: WebDriver) -> list[WebElement]:
+    roots = driver.find_elements(By.CSS_SELECTOR,
+        'dialog, [role="dialog"], [role="alertdialog"], [data-testid="dialog"], [aria-modal="true"], .artdeco-modal')
+    matches = [node for node in roots if node.is_displayed() and _success_text(node.text)]
+    # 同一弹窗有多层容器时只保留内层，不在外层查其他弹窗的按钮。
+    return [node for node in matches if not any(
+        other != node and driver.execute_script("return arguments[0].contains(arguments[1])", node, other)
+        for other in matches)]
+
+
 def sent_notice(driver: WebDriver) -> bool:
-    return any(h.is_displayed() for h in driver.find_elements(By.XPATH, '//h3[contains(.,"application was sent")]'))
+    if _receipt_dialogs(driver):
+        return True
+    for node in driver.find_elements(By.CSS_SELECTOR, 'h2,h3,[role="heading"],[role="status"],[role="alert"]'):
+        if node.is_displayed() and _success_text(node.text):
+            return True
+    # 独立职位页可能只更新顶部申请状态。上游在点击前后都校验职位 URL。
+    for main in driver.find_elements(By.TAG_NAME, "main"):
+        for line in main.text.splitlines()[:45]:
+            label = line.strip().casefold()
+            if label in {"about the job", "similar jobs", "more jobs"}:
+                break
+            if label == "application submitted":
+                return True
+    return False
+
+
+def dismiss_receipt(driver: WebDriver) -> str:
+    """历史库已确认成功。只关回执，不点推荐操作，不重试点击。"""
+    # 职位状态有时先于弹窗更新，保留一次观察间隔。
+    before_action()
+    dialogs = _receipt_dialogs(driver)
+    if not dialogs:
+        return "未见需关闭的成功弹窗"
+    if len(dialogs) != 1:
+        return "成功弹窗不唯一，未点击"
+    buttons = [b for b in dialogs[0].find_elements(By.TAG_NAME, "button")
+               if b.is_displayed() and b.is_enabled()]
+    for names in ({"dismiss", "close", "close dialog", "dismiss dialog"}, {"done"}, {"not now"}):
+        matches = [b for b in buttons if b.accessible_name.strip().casefold() in names]
+        if not matches:
+            continue
+        if len(matches) != 1:
+            return "成功弹窗关闭按钮不唯一，未点击"
+        matches[0].click()
+        try:
+            WebDriverWait(driver, 3, poll_frequency=0.2,
+                          ignored_exceptions=(StaleElementReferenceException,)).until(
+                lambda page: not _receipt_dialogs(page))
+        except TimeoutException:
+            return "未确认成功弹窗关闭，不重复点击"
+        return "已关闭成功弹窗"
+    return "未找到安全的关闭按钮，未点击"

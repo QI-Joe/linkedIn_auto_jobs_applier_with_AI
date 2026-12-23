@@ -9,6 +9,8 @@ from selenium.webdriver.remote.webdriver import WebDriver
 from selenium.webdriver.remote.webelement import WebElement
 from selenium.webdriver.support.ui import WebDriverWait
 
+from src.utils.interaction import before_action
+
 
 def read_detail_fields(sidebar: WebElement) -> dict[str, str]:
     """读取侧栏或独立详情页中的可见摘要；站点未披露的字段返回空串。"""
@@ -124,6 +126,7 @@ def checked_continue(driver: WebDriver, job_id: str, expected: str,
             return False
         return button
 
+    before_action()
     timeout = 40 if expected == "/profile" else 20
     button = WebDriverWait(driver, timeout, ignored_exceptions=(StaleElementReferenceException,)).until(ready)
     if expected.startswith("/role-requirement"):
@@ -151,6 +154,7 @@ def ensure_selected_resume(driver: WebDriver, name: str) -> None:
     if radio.get_attribute("type") != "radio":
         raise ValueError("未知简历选择控件")
     if not radio.is_selected():
+        before_action()
         labels[0].click()
         WebDriverWait(driver, 5).until(lambda d: radio.is_selected())
     print("确认简历已被选中")
