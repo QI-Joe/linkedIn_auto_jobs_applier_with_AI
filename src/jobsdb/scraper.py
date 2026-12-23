@@ -132,6 +132,9 @@ def checked_continue(driver: WebDriver, job_id: str, expected: str,
             raise ValueError("雇主问题仍存在无效答案，停止继续")
         if verify_answers:
             verify_answers()
+    if expected == "" and verify_answers:
+        # 材料页保存文本时也可能重绘，等按钮就绪后再读一次。
+        verify_answers()
     if step(driver, job_id) != expected:
         raise ValueError("页面已改变")
     button.click()

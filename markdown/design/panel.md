@@ -1,5 +1,7 @@
 # 投递工作台
 
+> 2026-12-23 变更见 [JobsDB 文本模式](../2026-12-23-jobsdb-text.md)。旧版 Word 转 PDF 和固定附件映射已退出 JobsDB 工作台申请链。
+
 [使用与验证记录](../2026-12-20-panel.md) · [返回设计索引](README.md)
 
 ## Windows 启动入口
@@ -17,7 +19,7 @@
 3. `runner.Engine` 串行使用同一份专用浏览器配置。每次启动只执行一次 `pipeline.cycle`，所有关键词共用一个目标。达到目标、查完所有关键词、或用完每日共享额度都会正常结束。结束后面板可再次启动任务，不再轮询新岗位。完成、暂停和停止均释放浏览器。停止是协作式的，已发出的请求须等到返回或超时，已发出的申请无法撤销。
 4. `search.address` 只生成平台搜索地址，`browser` 负责专用 Chrome、检测访问限制、核对列表和详情。底层 DOM 解析分别使用 `src/jobsdb` 和 `src/linkedin`。平台改版主要改解析器。只有站内 Quick Apply 或 Easy Apply 才能进入评分。LinkedIn 卡片缺少日期时复核详情，仍无法确认则在后续关键词重试，最终保留待跟进记录，LinkedIn 一小时使用保守边界，显示 59 分钟前的卡片也可能跳过。
 5. `models.Screen.evaluate(job)` 先检查本地规则，再通过 `SimplifedGPT` 评分。筛选器返回 `screening.Decision`，包含分类、可空分数与中文理由。可替换筛选器时保留这个接口。模型初始化、余额、调用或返回格式异常时暂停，不切换供应商。
-6. 只筛选模式会报告拟选材料，不打开表单。真实模式将简历类型交给 `apply.send`。JobsDB 生成并上传一页求职信，LinkedIn 只处理简历。两站都优先核对缓存，首次使用新内容时可以上传。附件版本无法确认、题目不明时不提交。两个平台均在提交占位前再次检查停止状态与时效。
+6. 只筛选模式会报告拟选材料，不打开表单。真实模式将简历类型交给 `apply.send`。JobsDB 从本机按岗读取两页 CV 和纯文本求职信，LinkedIn 只处理简历。两站都优先核对缓存，首次使用新内容时可以上传。附件版本无法确认、题目不明时不提交。两个平台均在提交占位前再次检查停止状态与时效。
 7. `JobHistory` 将已投、未确定回执和每日共享限额保存在 `data_folder/job_history.sqlite3`。点击前占位，明确看到成功回执才计入任务成功数。未知结果锁定该职位并暂停，须先在账号中核对。面板进度、最近 80 条事件和任务内去重集合只驻留内存，关闭服务或断电后不自动接着发。
 
 ## 分页、统计与退出
@@ -60,11 +62,13 @@ JobsDB 和 LinkedIn 共用 `pipeline.process`。例如一个要求五年经验�
 
 `models.screening_prompt` 可以读取未纳入 Git 的 `env/screening_profile.json`。只接受布尔字段 `postgraduate_enrolled`，为 true 才加入当前研究生在读事实。毕业或转学时应更新本机配置。此项仅用于评分，不能代替学校、学位、全日制状态和毕业日期等具体问题的确认。
 
-以技术架构师为例，模型评估实际搭建的系统、可迁移技能和是否以人员管理为主。站内申请通过筛选后，`documents.validate_letter` 使用 Unicode NFKC 归一化比较 PDF 提取的岗位和公司名称，保留单页与占位符校验。`apply.missing_questions` 对比题干与已确认答案，缺少时返回 `Review`，不会猜填。
+以技术架构师为例，模型评估实际搭建的系统、可迁移技能和是否以人员管理为主。旧版 `documents.validate_letter` 仅验证 PDF。JobsDB 工作台现在核对求职信文本和审阅页回显。`apply.missing_questions` 对比题干与已确认答案，缺少时返回 `Review`，不会猜填。
 
 `pipeline.process` 将站外岗位、模型明确判定资格不符的岗位和需要核对的申请交给 `Task.follow_up`。面板在“需跟进”按 ID 显示平台详情链接和原因，申请环节待核对仍单独计数。链接仅由固定平台域名和数字 ID 组成。记录落在 `data_folder/screening/<任务ID>.followup.jsonl`，与原评分日志分开，不保存已选答案。站外岗位不调用模型，不直接打开第三方网站。
 
 ## 按岗选择简历和核对附件
+
+2026-12-23 起 JobsDB 工作台只认可按岗生成且与当前 JD 一致的材料。评分返回的类别仅供日志参考，要求中文材料时停下。下表保留旧版模板对应关系，供独立脚本和历史版本维护。
 
 `Screen.evaluate` 在原评分请求中要求模型返回 `resume` 字段。`parse_decision` 将缺失或未知的选择设为 AI，`pipeline.process` 把选择传入平台申请器。模型只能选择类别，不能指定文件路径。`documents.resume_source` 读取 `DOCUMENT_STYLE` 映射。
 
@@ -75,11 +79,11 @@ JobsDB 和 LinkedIn 共用 `pipeline.process`。例如一个要求五年经验�
 |软件开发更合适|B|B|
 |明确要求中文简历|F|F|
 
-工作台只使用本地模板选段、固定文字和岗位字段。没有自动选用目录中未加入映射且带固定公司称呼的 Python Developer 模板。`Resume.pdf` 与 `Cover Letter - 公司名.pdf` 分开存放在每次申请的独立目录中。非法字符会清理，文件版本信息不进入外发名称。
+旧版工作台使用本地模板选段、固定文字和岗位字段。没有自动选用目录中未加入映射且带固定公司称呼的 Python Developer 模板。`Resume.pdf` 与 `Cover Letter - 公司名.pdf` 分开存放在每次申请的独立目录中。非法字符会清理，文件版本信息不进入外发名称。
 
 JobsDB 按本地文件摘要定位 `data_folder/resume_versions/jobsdb/` 中的版本记录。首次上传前先占位，上传后只绑定新的、已勾选的文件 UUID。以后从同名列表按该 UUID 选择并复核。LinkedIn 通过站内文件内容摘要复用。已有随机后缀版本不再自动选用，也不会被删除。保留 `data_folder/resume_versions`，换机时须连同材料一起迁移。若上传后未能核验，先在网站上核对缓存和记录，不自动重复上传。
 
-例如软件开发岗选中 B 时，面板将简历复制成 `Resume.pdf`。JobsDB 将 B 版求职信导出为带公司名的 PDF，审阅页须回显两份附件，收到提交成功回执才计数。附件阶段的事件保存在 `data_folder/screening/<任务ID>.attachments.jsonl`，和评分、需跟进记录分开。
+当前工作台将逐岗 CV 临时复制成 `Resume.pdf`，核对文件编号及文本框内容。审阅页需要匹配简历名与完整信件，只有成功回执才计数。附件阶段的事件保存在 `data_folder/screening/<任务ID>.attachments.jsonl`，和评分、需跟进记录分开。
 
 ## LinkedIn 的简历页与 Next
 

@@ -78,13 +78,23 @@ class HarnessTests(unittest.TestCase):
                 self.assertIs(profile, self.profile)
                 self.assertIs(router, self.router)
                 self.assertEqual(verdict.action, "strong")
-                self.assertEqual(letter, "required")
+                self.assertEqual(letter, "text" if site == "jobsdb" else "required")
                 self.assertEqual(task.snapshot()["sent"], 0)
                 self.assertEqual(task.snapshot()["scored"], 1)
                 self.assertEqual(task.snapshot()["matched"], 1)
                 with patch.object(cli, "DEFAULT_HISTORY", self.db.path):
                     self.assertEqual(cli.stored_job(site, "12").description, job.description)
         self.assertEqual(self.router.ask.call_count, 4)
+
+    def test_jobsdb_only_defaults_to_local_text(self) -> None:
+        for site, option, expected in (("jobsdb", [], "text"), ("linkedin", [], "unknown"),
+                                       ("jobsdb", ["--letter", "required"], "required"),
+                                       ("jobsdb", ["--letter", "none"], "none")):
+            job = position(site)
+            with self.subTest(site=site, option=option), patch.object(cli, "stored_job", return_value=job), \
+                    patch.object(cli, "Budget"), patch.object(cli, "run", return_value=0) as run:
+                self.assertEqual(cli.main(["--platform", site, "--job-id", "12", "--draft", *option]), 0)
+                run.assert_called_once_with(job, True, expected)
 
     def test_card_rename_cannot_inherit_description(self) -> None:
         job = position()

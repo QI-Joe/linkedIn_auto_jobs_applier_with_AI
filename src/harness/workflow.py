@@ -3,7 +3,7 @@ from pathlib import Path
 import re
 
 from src.harness.matcher import Matcher
-from src.harness.prepare import create_draft, print_settings, render, save
+from src.harness.prepare import create_draft, print_settings, render, save, validate_letter_mode
 from src.harness.requirements import extract
 from src.harness.router import ROOT, Router
 from src.harness.screen import Profile, Verdict
@@ -55,6 +55,7 @@ def compare_headings(matcher: Matcher, master_id: str, master: dict, profile: Pr
 
 
 def prepare_job(job: Job, profile: Profile, verdict: Verdict, router: Router, letter: str) -> Path:
+    validate_letter_mode(job, letter)
     folder = destination(job)
     folder.mkdir(parents=True, exist_ok=True)
     if (folder / "matcher.json").exists():

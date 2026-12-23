@@ -54,12 +54,17 @@ def main(argv: list[str]) -> int:
     inputs.add_argument("--budget", action="store_true", help="只读取本地用量，不连接模型")
     parser.add_argument("--job-id")
     parser.add_argument("--draft", action="store_true")
-    parser.add_argument("--letter", choices=["required", "none", "unknown"], default="unknown")
+    parser.add_argument("--letter", choices=["text", "required", "none", "unknown"],
+                        help="JobsDB 草稿默认生成本地纯文本。required 导出 PDF，none 不生成，unknown 按原文判断")
     args = parser.parse_args(argv)
     if bool(args.platform) != bool(args.job_id):
         parser.error("--platform 和 --job-id 必须成对使用")
-    if args.letter != "unknown" and not args.draft:
+    if args.letter is not None and not args.draft:
         parser.error("--letter 需要 --draft")
+    if args.letter == "text" and args.platform != "jobsdb":
+        parser.error("--letter text 仅适用于 JobsDB")
+    if args.letter is None:
+        args.letter = "text" if args.draft and args.platform == "jobsdb" else "unknown"
     if args.budget:
         print(Budget().report())
         return 0

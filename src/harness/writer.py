@@ -5,7 +5,7 @@ import re
 from pydantic import Field, ValidationError
 
 from src.harness.router import PRO, Router
-from src.harness.screen import Profile, Strict, Verdict
+from src.harness.screen import Fact, Profile, Strict, Verdict
 from src.utils.job import Job
 
 
@@ -82,9 +82,38 @@ def topic(heading: str) -> str:
 
 
 def join_words(words: list[str]) -> str:
+    if len(words) == 1:
+        return words[0]
     if len(words) == 2:
         return " and ".join(words)
     return ", ".join(words[:-1]) + ", and " + words[-1]
+
+
+def shared_terms(job: Job, plan: Selection, selected: list[Fact]) -> list[str]:
+    """关键词可能是技能缺口。只引用同时出现在岗位和已选原始经历里的词，保留履历拼写。"""
+    terms = []
+    for keyword in plan.keywords:
+        if not re.fullmatch(r"[\w+#./ -]{2,45}", keyword):
+            continue
+        pattern = re.compile(r"(?<!\w)" + re.escape(keyword) + r"(?!\w)", re.I)
+        if not pattern.search(job.description):
+            continue
+        for fact in selected:
+            match = pattern.search(fact.detail)
+            if match and match.group() not in terms:
+                terms.append(match.group())
+                break
+        if len(terms) == 2:
+            break
+    return terms
+
+
+def letter_topic(fact: Fact) -> str:
+    # Python、Docker 等专名出现在经历原文时保留大写。
+    first = fact.heading.split()[0]
+    if first in fact.detail:
+        return fact.heading
+    return topic(fact.heading)
 
 
 def letter_text(job: Job, name: str, profile: Profile, plan: Selection, count: int) -> str:
@@ -92,15 +121,21 @@ def letter_text(job: Job, name: str, profile: Profile, plan: Selection, count: i
     selected = [profile.facts[key] for key in plan.focus[:count]]
     if len(selected) < 2 or any(not fact.letter for fact in selected):
         raise ValueError("所选经历缺少已核实的第一人称求职信段落")
-    if any(re.search(r"[\r\n\[\]<>]", value) for value in (job.title, job.company)):
-        raise ValueError("职位或公司含未经核实的格式")
+    if any(not value.strip() or not value.isprintable() or re.search(r"[\[\]<>]", value)
+           for value in (job.title, job.company, name)):
+        raise ValueError("职位、公司或署名为空或含未经核实的格式")
+    terms = shared_terms(job, plan, selected)
     opening = f"I am applying for the {job.title} position at {job.company}. "
-    opening += "The work described in your posting draws on two areas of my experience, "
-    opening += join_words([topic(selected[0].heading), topic(selected[1].heading)]) + "."
+    if terms:
+        opening += f"Your mention of {join_words(terms)} caught my attention."
+    else:
+        opening += f"My experience includes {letter_topic(selected[0])}."
     parts = ["Dear Hiring Manager,", opening]
     for item in selected:
         parts.append(item.letter)
-    parts.extend(["I would welcome the opportunity to discuss how this experience could support "
-                  f"the team at {job.company}. Thank you for considering my application.",
+    # 用来自本机的经历主题收尾，避免将未核实的岗位关键词升级为胜任声明。
+    subject = letter_topic(selected[1])
+    parts.extend([f"I would welcome the chance to discuss my work on {subject} and hear which "
+                  "problems your team would like to tackle first. Thank you for considering my application.",
                   f"Yours sincerely,\n{name}"])
     return "\n\n".join(parts)

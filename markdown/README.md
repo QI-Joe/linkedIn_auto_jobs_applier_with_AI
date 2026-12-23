@@ -1,5 +1,7 @@
 # V1 使用与验证入口
 
+> 2026-12-23 工作台更新见 [JobsDB 按岗简历与纯文本求职信](2026-12-23-jobsdb-text.md)。下文的历史实投和旧版附件记录不适用于新版文本框。
+
 [本机投递工作台（JobsDB 默认有头）](2026-12-20-panel.md) · Windows 双击项目根目录的 [Start-Panel.cmd](../Start-Panel.cmd) 即可打开 [127.0.0.1:8765](http://127.0.0.1:8765/)。JobsDB 已用专用有头窗口验证真实投递，详情见工作台记录。下方账号实测为此前手工审阅批次。
 
 [OpenRouter 低成本模型选择及实测](2026-12-20-openrouter.md) · 显式选择 `--provider openrouter` 默认使用 DeepSeek V4 Flash 0731。

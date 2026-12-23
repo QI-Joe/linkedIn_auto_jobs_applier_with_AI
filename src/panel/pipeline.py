@@ -114,13 +114,13 @@ def process(task: Task, driver: WebDriver, db: JobHistory, screen: Screen,
                 task.follow_up(job, "本机已有草稿或写入待核对，请核对职位版本和材料")
                 task.record(key, "review")
                 return
-            letter = letter_requirement(job.description)
+            letter = "text" if job.platform == "jobsdb" else letter_requirement(job.description)
             task.note(f"{key} · 正在用 Resume Matcher 生成本地草稿")
             try:
                 prepare_job(job, screen.profile, decision.verdict, screen.router, letter)
             except (ValueError, RuntimeError, OSError) as exc:
                 raise Pause(f"{key} 材料生成停止（{type(exc).__name__}），请核对本机服务和 {folder}") from None
-            note = "含求职信" if letter == "required" else "未确认求职信要求，仅 CV"
+            note = {"text": "含纯文本求职信", "required": "含 PDF 求职信"}.get(letter, "未确认求职信要求，仅 CV")
             task.note(f"{key} · 草稿保存在 {folder}（{note}），未上传", "ok")
         task.record(key, "matched")
         return
@@ -131,13 +131,18 @@ def process(task: Task, driver: WebDriver, db: JobHistory, screen: Screen,
             raise ValueError("已超出发布时间范围")
 
     from src.panel.apply import Review, send
+    from src.jobsdb.text_application import DocumentCheck
     from src.panel.documents import LetterCheckError
     try:
         result = send(driver, db, job, guard, task, decision.resume)
     except CacheConflict as exc:
         raise Pause(f"{key} · {decision.resume} · {exc}") from None
-    except LetterCheckError as exc:
+    except (LetterCheckError, DocumentCheck) as exc:
         result = Review(str(exc))
+    except FileNotFoundError:
+        if plan.platform != "jobsdb":
+            raise
+        result = Review("申请依赖的本机文件缺失，请核对职位材料及问答配置")
     except (TimeoutException, ValueError) as exc:
         browser.inspect_page(driver, plan.platform)
         result = "NEEDS_REVIEW"

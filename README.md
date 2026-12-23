@@ -1,5 +1,7 @@
 # JobsDB 与 LinkedIn 申请工具 V1
 
+**2026-12-23 · [JobsDB 缺文件修复与文本框验收](markdown/2026-12-23-jobsdb-text.md)**。工作台改用每个职位单独生成的两页 CV 和纯文本求职信。已用本地模拟验证，尚无新版真实提交回执。请先核对[平台使用限制](https://hk.jobsdb.com/terms)。
+
 本地开发分支 `feat/hk-application-harness` 见[双轮筛选、材料生成和跨设备合并](markdown/2026-12-23-hk-harness.md)。在 Windows 启动 `.\Start-Panel.cmd --no-open`，访问 [工作台](http://127.0.0.1:8765/)。新模式可生成本机草稿，不上传附件或提交申请。旧版入口的条件单独列在下方。
 
 Windows 工作台请先读[可复现环境与跨设备合并说明](markdown/2026-12-23-windows-panel.md)。本分支以 `988cbf8` 为基线，使用 Python 3.10.20 x64 和 `requirements-panel-win-py310.lock`。旧版简历库的 Git 地址已指向其他项目，不能用来恢复旧版 JobsDB 命令行。
@@ -20,7 +22,7 @@ $py = ".\.venv\Scripts\python.exe"
 & $py -X utf8 -m unittest discover -s checks -p "check_*.py"
 ```
 
-仓库不附带可用的私人材料和登录会话。仅安装 `requirement.txt` 可运行基础离线功能。工作台 JobsDB 从 DOCX 读取段落，通过 Chrome 打印 PDF。旧版 `--platform jobsdb` 另需 Windows 桌面版 Word 和经核验的 `lib_resume_builder_AIHawk`。
+仓库不附带可用的私人材料和登录会话。仅安装 `requirement.txt` 可运行基础离线功能。工作台 JobsDB 的材料来自本机 Resume Matcher 和核实过的经历段落。旧版 `--platform jobsdb` 另需 Windows 桌面版 Word 和经核验的 `lib_resume_builder_AIHawk`。
 
 ## 准备最小输入
 
@@ -187,7 +189,7 @@ CHROME_DRIVER_PATH=auto  # Auto-download ChromeDriver
 ## 📊 **Roadmap & Future Updates**
 
 ### 🎯 **Current Focus (v1.0)**
-- ✅ JobsDB automation fully functional
+- JobsDB text applications have been tested against local fixtures. Live submission remains unverified.
 - ✅ Multi-threaded logging system
 - ✅ AI-powered form filling
 - ✅ Document management system

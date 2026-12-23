@@ -1,5 +1,6 @@
 """合成资料离线跑通材料选择、上游调用契约、真实 PDF 测量和交付边界。"""
 from copy import deepcopy
+from hashlib import sha256
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -13,10 +14,11 @@ from reportlab.pdfgen.canvas import Canvas
 
 from src.harness.layout import inspect_pdf
 from src.harness.matcher import Matcher
-from src.harness.prepare import create_draft, fit_cv, print_settings, render
+from src.harness.prepare import create_draft, fit_cv, job_identity, print_settings, render
 from src.harness.router import Router
 from src.harness.screen import Fact, Profile, Verdict
 from src.harness.writer import Selection, adapt, choose
+from src.jobsdb.text_application import job_documents
 from src.utils.job import Job
 
 
@@ -178,6 +180,56 @@ class HarnessMaterialsTests(unittest.TestCase):
         self.assertEqual([c.args[0] for c in self.matcher.call.call_args_list], ["get_resume", "verify_resume"])
         self.matcher.call.assert_called_with("verify_resume", resume_id="copy", job_id="post",
                                              print_settings=print_settings(), max_pages=2)
+
+    def test_jobsdb_text_binds_both_files_to_verified_original(self) -> None:
+        self.job.platform = "jobsdb"
+        self.job.platform_specific_data["job_id"] = "123"
+        self.job.company = "Demo Systems 香港"
+        self.job.description += "\nAdditional preference for Rust."
+        self.plan.keywords.append("Rust")
+        screening = dict(action="strong", evidence=["reports"],
+                         audit=dict(preference="wanted", eligibility="clear", barrier=None))
+        (self.root / "screen.json").write_text(json.dumps(screening), encoding="utf-8")
+        result = self.render_draft("text")
+        body = (self.root / "Cover-Letter.txt").read_bytes().decode("utf-8")
+        with patch("src.jobsdb.text_application.destination", return_value=self.root):
+            self.assertEqual(job_documents(self.job), (self.root / "CV.pdf", body))
+        self.assertEqual(body.count(self.job.title), 1)
+        self.assertEqual(body.count(self.job.company), 1)
+        self.assertIn("SQL and Python", body)
+        self.assertNotIn("Rust", body)
+        self.assertTrue(body.endswith("Demo Applicant"))
+        self.assertFalse((self.root / "Cover-Letter.pdf").exists())
+        self.assertEqual([c.args[0] for c in self.matcher.call.call_args_list],
+                         ["get_resume", "verify_resume", "check_facts"])
+        self.matcher.pdf.assert_called_once()
+        self.assertEqual(result["letter"], "text")
+        self.assertFalse(result["submitted"])
+        self.assertEqual(result["platform"], "jobsdb")
+        self.assertEqual(result["job_id"], "123")
+        self.assertEqual(result["description_sha256"], sha256(self.job.description.encode("utf-8")).hexdigest())
+        self.assertEqual(set(result["files"]), {"CV.pdf", "Cover-Letter.txt"})
+        for filename, checksum in result["files"].items():
+            self.assertEqual(checksum, sha256((self.root / filename).read_bytes()).hexdigest())
+        self.assertEqual(json.loads((self.root / "manifest.json").read_text(encoding="utf-8")), result)
+        self.job.description += " Changed."
+        self.assertNotEqual(result["description_sha256"], job_identity(self.job)["description_sha256"])
+
+    def test_text_requires_jobsdb_and_fact_checks_before_writing(self) -> None:
+        self.job.platform_specific_data["job_id"] = "123"
+        with self.assertRaises(ValueError):
+            self.render_draft("text")
+        self.matcher.call.assert_not_called()
+        self.job.platform = "jobsdb"
+        self.matcher.call.side_effect = [
+            dict(self.report["resume"], resume_data=self.stored),
+            {"page_count": 2, "issues": []}, {"reports": ["added_number"]},
+        ]
+        with self.assertRaises(ValueError):
+            self.render_draft("text")
+        self.assertTrue((self.root / "letter-warnings.json").is_file())
+        self.assertFalse((self.root / "Cover-Letter.txt").exists())
+        self.assertFalse((self.root / "manifest.json").exists())
 
     def test_required_letter_reflows_without_changing_facts(self) -> None:
         result = self.render_draft("required")

@@ -1,4 +1,5 @@
 """本地 Chrome 验收。检查两站异步详情和 JobsDB 每次点击，截图只来自虚构页面。"""
+import argparse
 from contextlib import nullcontext
 from datetime import datetime
 import json
@@ -11,8 +12,12 @@ from urllib.parse import quote
 from selenium import webdriver
 from selenium.webdriver.remote.webelement import WebElement
 
-from checks.panel_smoke import LIST, LI, create_sample_materials
-from src.live_cli import _resolve_chrome_service
+from checks.panel_smoke import (
+    LETTER, LI, LIST, MATERIALS, RESUME_ID, REVIEW, check_materials, create_sample_materials,
+    offline_service,
+)
+from src.harness.prepare import job_identity, save
+from src.preparation.materials import digest
 from src.panel import pipeline
 from src.panel.browser import read_detail
 from src.panel.config import Plan
@@ -28,6 +33,7 @@ body{font:18px/1.5 Arial;color:#173450;margin:36px;background:#f4f7fb}
 main,article,section,form{background:white;padding:12px;margin:10px;border-radius:10px}
 button,a{display:inline-block;color:white;background:#0066ab;border:0;padding:10px;margin:15px}
 button:disabled{background:#838d98}label,select,span{margin:10px}
+textarea{max-width:96%;padding:8px;font:15px/1.35 Arial}
 </style><small>LOCAL FIXTURE / Hong Kong</small>
 """
 FULL = "Build Python AI applications. Test asynchronous search APIs. Maintain SQL pipelines."
@@ -42,10 +48,7 @@ JOBSDB = """
  onclick="show('apply');return false">Quick Apply</a>
 </div>
 <div hidden id="apply"><h2>Resume &amp; cover letter</h2>
-<input type="radio" id="saved" value="12345678-1234-1234-abcd-000000000000"><label for="saved">Resume.pdf</label>
-<input id="resume-fileFile" type="file" data-testid="file-input" hidden>
-<input id="coverLetter-fileFile" type="file" data-testid="file-input" hidden
- onchange="this.nextElementSibling.textContent=this.files[0].name;uploads++"><span></span>
+""" + MATERIALS + """
 <button data-testid="continue-button" onclick="show('apply/role-requirements')">Continue</button></div>
 <div hidden id="apply/role-requirements"><h2>Employer questions</h2><form>
 <label for="answer">Available for interview?</label>
@@ -54,14 +57,14 @@ JOBSDB = """
 <button data-testid="continue-button" onclick="show('apply/profile')">Continue</button></div>
 <div hidden id="apply/profile"><span data-automation="add-role">Add role</span>
 <button data-testid="continue-button" onclick="show('apply/review')">Continue</button></div>
-<div hidden id="apply/review"><h2>Review</h2><span data-testid="resume-upload">Resume.pdf</span>
-<span data-testid="cover-letter-upload">Cover Letter - Example.pdf</span>
+<div hidden id="apply/review"><h2>Review</h2>""" + REVIEW + """
 <button data-testid="review-submit-application" onclick="show('apply/success')">Submit application</button></div>
 <div hidden id="apply/success"><h2>Application received</h2><p>Receipt for job 123</p></div>
 <script>
-let uploads = 0, steps = [], redraws = 0, profileRendered = false;
+let steps = [], redraws = 0, profileRendered = false;
 function show(id) {
   steps.push(id);
+  if (id === 'apply/review') renderLetter();
   document.title = id;
   function render() {
     for (const page of document.querySelectorAll('div[id]')) page.hidden = page.id !== id;
@@ -94,6 +97,9 @@ def delayed_page(site: str, failure: str) -> str:
                                 answer.insertAdjacentHTML("afterend","<strong>Invalid answer</strong>");""")
         if failure == "rollback":
             page = page.replace("redraws++;", 'redraws++; answer.value="no";')
+        if failure == "truncated":
+            # 输入和保存均正常，只有审阅页少了最后一行签名。
+            page = page.replace("truncateReview = false", "truncateReview = true")
     else:
         page = LI.replace('data-testid="expandable-text-box"', 'id="body" data-testid="expandable-text-box"')
         page = page.replace("Build Python AI applications and deliver software.", "Loading...")
@@ -108,18 +114,33 @@ def delayed_page(site: str, failure: str) -> str:
     </script>"""
 
 
-def run(driver: webdriver.Chrome, output: Path, site: str, failure: str = "") -> None:
+def run(driver: webdriver.Chrome, output: Path, site: str, failure: str = "", headed: bool = False,
+        *, first_upload: bool = False) -> None:
     output.mkdir(parents=True)
     db = JobHistory(output / "history.sqlite3")
     key = "123" if site == "jobsdb" else "42"
     if site == "jobsdb":
-        resume = next(Path("document_folder").glob("*.pdf"))
-        cache = UploadRecord(site, resume, output / "resume_versions")
-        cache.reserve()
-        cache.confirm("12345678-1234-1234-abcd-000000000000")
+        resume = Path.cwd() / "document_folder" / "Resume.pdf"
+        if not first_upload:
+            cache = UploadRecord(site, resume, output / "resume_versions")
+            cache.reserve()
+            cache.confirm(RESUME_ID)
+        # 仅替换材料目录。工作台要实际读取并核验本轮合成职位的清单、PDF 和文本。
+        job = Job("Engineer", "Example", "HK", "", "Quick Apply", "jobsdb", FULL,
+                  platform_specific_data={"job_id": key})
+        (output / "CV.pdf").write_bytes(resume.read_bytes())
+        (output / "Cover-Letter.txt").write_bytes(LETTER.encode("utf-8"))
+        save(output / "screen.json", dict(action="strong", evidence=["example"],
+                                          audit=dict(preference="wanted", eligibility="clear", barrier=None)))
+        save(output / "manifest.json", dict(
+            **job_identity(job), status="draft", submitted=False, letter="text",
+            cv=dict(passed=True, pages=[{}, {}]), screen_sha256=digest(output / "screen.json"),
+            files={name: digest(output / name) for name in ("CV.pdf", "Cover-Letter.txt")},
+        ))
     plan = Plan.parse(dict(platform=site, hours=24 if site == "linkedin" else 336,
-                           keywords=["AI engineering"], target=1, submit=site == "jobsdb"))
+                           keywords=["AI engineering"], target=1, submit=site == "jobsdb", headless=not headed))
     task = Task(plan, pipeline.cycle)
+    task.audit_path = output / "audit.jsonl"
     navigate = driver.get
     original_click = WebElement.click
     url = ""
@@ -128,6 +149,7 @@ def run(driver: webdriver.Chrome, output: Path, site: str, failure: str = "") ->
     folded_checks = 0
 
     def capture(label: str) -> None:
+        assert driver.execute_script("return location.protocol") == "data:"
         name = f"{len(shots):02d}-{label}.png"
         assert driver.save_screenshot(str(output / name))
         shots.append(name)
@@ -137,6 +159,19 @@ def run(driver: webdriver.Chrome, output: Path, site: str, failure: str = "") ->
         url = target
         if "/job/123" in target or "currentJobId=42" in target:
             markup = delayed_page(site, failure)
+            if first_upload:
+                # 同名旧简历仍在页面。只有浏览器确实选到新文件后才创建本次编号。
+                markup = markup.replace(RESUME_ID, "88888888-1234-1234-abcd-000000000000")
+                markup = markup.replace('onchange="uploads++"', 'onchange="acceptFile(this)"')
+                markup += """<script>
+                function acceptFile(input) {
+                  uploads++;
+                  const r = document.createElement("input");
+                  r.id="fresh"; r.type="radio"; r.name="resume"; r.value="%s";
+                  const label=document.createElement("label");
+                  label.htmlFor=r.id; label.textContent=input.files[0].name;
+                  input.before(r,label); r.checked=true;
+                }</script>""" % RESUME_ID
             label = "detail-loading"
         else:
             if site == "jobsdb":
@@ -158,6 +193,10 @@ def run(driver: webdriver.Chrome, output: Path, site: str, failure: str = "") ->
 
     def click(button: WebElement) -> None:
         name = button.tag_name
+        if button.get_attribute("data-testid") == "cover-letter-write":
+            name = "write-letter"
+        if button.get_attribute("data-testid") == "review-submit-application":
+            name = "submit"
         capture(name + "-before")
         original_click(button)
         capture(name + "-after")
@@ -188,24 +227,36 @@ def run(driver: webdriver.Chrome, output: Path, site: str, failure: str = "") ->
          patch.object(WebElement, "click", click), \
          patch.object(pipeline, "DEFAULT_HISTORY", db.path), \
          patch.object(pipeline.browser, "open_browser", return_value=nullcontext(driver)), \
+         patch("src.jobsdb.text_application.destination", return_value=output) as documents, \
          patch("src.panel.models.Screen.__init__", return_value=None), \
          patch("src.panel.models.Screen.evaluate", side_effect=score):
         pipeline.cycle(task)
         capture("final")
+        assert documents.call_count == int(site == "jobsdb")
         assert scored == [FULL] and folded_checks == 3
         saved = db.get(site, key)
         assert saved and saved.description == FULL
         steps = []
-        uploads = 0
+        materials = {"uploads": 0}
         if site == "jobsdb":
-            steps, uploads, redraws, rendered = driver.execute_script("return [steps,uploads,redraws,profileRendered]")
+            steps, redraws, rendered = driver.execute_script("return [steps,redraws,profileRendered]")
             expected = ["apply", "apply/role-requirements"]
-            if not failure:
-                expected += ["apply/profile", "apply/review", "apply/success"]
+            expected_review = ""
+            if failure in ("", "truncated"):
+                expected += ["apply/profile", "apply/review"]
+                expected_review = LETTER
                 assert rendered and redraws == 1
+                if failure == "truncated":
+                    expected_review = LETTER.removesuffix("Demo Applicant")
+                    assert expected_review != LETTER
+                else:
+                    expected.append("apply/success")
             if failure == "rollback":
                 assert redraws == 1 and driver.execute_script("return answer.value") == "no"
-            assert steps == expected and uploads == 1, (steps, uploads)
+            materials = check_materials(driver, expected_review, int(first_upload))
+            assert UploadRecord(site, resume, output / "resume_versions").identifier() == RESUME_ID
+            assert steps == expected, (steps, expected)
+            assert sum(name.endswith("-submit-before.png") for name in shots) == int(not failure)
             assert task.counts["sent"] == int(not failure), task.snapshot()
             assert task.counts["review"] == int(bool(failure))
             assert (saved.apply_method == "Applied") == (not failure)
@@ -216,8 +267,8 @@ def run(driver: webdriver.Chrome, output: Path, site: str, failure: str = "") ->
             assert read_detail(driver, saved, url) is None
             capture("wrong-job-blocked")
         report = dict(site=site, id=key, title=saved.title, company=saved.company, description=saved.description,
-                      scored=len(scored), collapsed_blocked=folded_checks, steps=steps, uploads=uploads,
-                      counts=task.counts, screenshots=shots)
+                      scored=len(scored), collapsed_blocked=folded_checks, steps=steps, headed=headed,
+                      counts=task.counts, screenshots=shots, **materials)
         if site == "jobsdb":
             report.update(redraws=redraws, profile_rendered=rendered, failure=failure)
         (output / "result.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
@@ -225,15 +276,20 @@ def run(driver: webdriver.Chrome, output: Path, site: str, failure: str = "") ->
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--headed", action="store_true", help="显示本机 Chrome 窗口，仅访问合成测试页面")
+    args = parser.parse_args()
     output = Path("data_folder/harness/fetch").resolve() / datetime.now().strftime("%Y%m%d-%H%M%S")
     output.mkdir(parents=True)
     print(output, flush=True)
     options = webdriver.ChromeOptions()
-    for flag in ("--headless=new", "--window-size=960,760", "--disable-background-networking",
+    if not args.headed:
+        options.add_argument("--headless=new")
+    for flag in ("--window-size=1080,940", "--disable-background-networking",
                  "--disable-sync", "--no-first-run", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"):
         options.add_argument(flag)
     with TemporaryDirectory(dir="log") as folder, webdriver.Chrome(
-            service=_resolve_chrome_service(), options=options) as driver:
+            service=offline_service(), options=options) as driver:
         root = Path(folder).resolve()
         create_sample_materials(root)
         (root / "env/panel_answers.json").write_text('{"Available for interview?":"Yes"}', encoding="utf-8")
@@ -242,9 +298,10 @@ def main() -> None:
             os.chdir(root)
             for trial in (1, 2):
                 for site in ("jobsdb", "linkedin"):
-                    run(driver, output / f"{site}-{trial}", site)
-            for failure in ("invalid", "rollback"):
-                run(driver, output / f"jobsdb-{failure}", "jobsdb", failure=failure)
+                    run(driver, output / f"{site}-{trial}", site, headed=args.headed,
+                        first_upload=site == "jobsdb" and trial == 2)
+            for failure in ("invalid", "rollback", "truncated"):
+                run(driver, output / f"jobsdb-{failure}", "jobsdb", failure=failure, headed=args.headed)
         finally:
             os.chdir(previous)
 

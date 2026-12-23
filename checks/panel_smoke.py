@@ -2,30 +2,81 @@
 from contextlib import nullcontext
 import os
 from pathlib import Path
+from shutil import copyfile, which
 from threading import Thread
 from tempfile import TemporaryDirectory
 from unittest.mock import PropertyMock, patch
 from urllib.parse import quote
 
-from docx import Document
 from reportlab.pdfgen.canvas import Canvas
 from selenium import webdriver
+from selenium.webdriver.chrome.service import Service
 from selenium.webdriver.remote.webdriver import WebDriver
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait
 
 from checks.browser_smoke import LINKEDIN_SAVED
-from src.live_cli import _resolve_chrome_service
 from src.panel import pipeline
 from src.panel.config import Plan
 from src.panel.screening import Decision
 from src.panel.runner import Engine, Task
 from src.panel.server import Server
 from src.utils.job import Job
+from src.utils.strings import DOCUMENT_STYLE
 from src.preparation.history import JobHistory
 from src.preparation.materials import digest
-from src.utils.strings import DOCUMENT_STYLE
-from src.utils.coverLetter import CoverLetterPDF
+
+RESUME_ID = "12345678-1234-1234-abcd-000000000000"
+LETTER = (
+    "Dear Example hiring team,\n\n"
+    "I am applying for the Engineer position at Example. I built Python applications "
+    "and tested asynchronous search APIs. I also maintained SQL pipelines.\n\n"
+    "I would welcome the opportunity to discuss these projects.\n\n"
+    "Best regards,\nDemo Applicant"
+)
+
+# 两份同名简历，只有第二份的 UUID 登记在本地。输入后模拟受控表单重新渲染。
+MATERIALS = """
+<input type="radio" id="stale" name="resume" value="99999999-1234-1234-abcd-000000000000">
+<label for="stale">Resume.pdf</label>
+<input type="radio" id="saved" name="resume" value="12345678-1234-1234-abcd-000000000000">
+<label for="saved">Resume.pdf</label>
+<input id="resume-fileFile" type="file" data-testid="file-input" hidden onchange="uploads++">
+<button type="button" data-testid="cover-letter-write" onclick="openLetter()">Write a cover letter</button>
+<textarea hidden name="coverLetter" aria-label="Cover letter" rows="10" cols="82"
+          oninput="writeLetter(this)"></textarea>
+<script>
+let uploads = 0, letterInputs = 0, letterRedraws = 0, letterTimer;
+let savedLetter = '', truncateReview = false;
+function openLetter() {
+  document.querySelector('textarea[name="coverLetter"]').hidden = false;
+}
+function writeLetter(field) {
+  letterInputs++;
+  const next = field.closest('#apply').querySelector('[data-testid="continue-button"]');
+  next.disabled = true;
+  const typed = field.value;
+  clearTimeout(letterTimer);
+  letterTimer = setTimeout(() => {
+    const fresh = field.cloneNode(true);
+    fresh.value = typed;
+    field.replaceWith(fresh);
+    savedLetter = typed;
+    letterRedraws++;
+    next.disabled = false;
+  }, 250);
+}
+function renderLetter() {
+  const review = document.querySelector('[data-testid="cover-letter-text"]');
+  review.textContent = truncateReview ? savedLetter.slice(0, -14) : savedLetter;
+}
+</script>
+"""
+
+REVIEW = """
+<span data-testid="resume-upload">Resume.pdf</span>
+<p data-testid="cover-letter-text" style="white-space:pre-wrap"></p>
+"""
 
 LIST = """
 <article data-testid="job-card" data-job-id="123">
@@ -39,28 +90,17 @@ DETAIL = """
 <a data-automation="job-detail-apply" href="https://hk.jobsdb.com/job/123/apply"
    onclick="show('apply'); return false">Quick Apply</a></div>
 <div hidden id="apply">
-<input type="radio" id="saved" value="12345678-1234-1234-abcd-000000000000"><label for="saved">Resume.pdf</label>
-<input id="resume-fileFile" type="file" data-testid="file-input" hidden>
-<input id="coverLetter-fileFile" type="file" data-testid="file-input" hidden
-       onchange="this.nextElementSibling.textContent=this.files[0].name"><span></span>
+""" + MATERIALS + """
 <button data-testid="continue-button" onclick="show('apply/profile')">Continue</button></div>
 <div hidden id="apply/profile"><span data-automation="add-role">Add role</span>
 <button data-testid="continue-button" onclick="show('apply/review')">Continue</button></div>
-<div hidden id="apply/review"><span data-testid="resume-upload">Resume.pdf</span>
-<span data-testid="cover-letter-upload"></span>
+<div hidden id="apply/review">""" + REVIEW + """
 <button data-testid="review-submit-application" onclick="show('apply/success')">Submit application</button></div>
+<div hidden id="apply/success">Application received</div>
 <script>
 function show(id) {
-  if (id === 'apply/review') {
-    const fields = document.querySelectorAll('input[type=file]');
-    if (fields[1].files[0].name!=="Cover Letter - Example.pdf") throw Error();
-    if (fields[0].files.length || !document.querySelector('#saved').checked) throw Error();
-    document.querySelector('[data-testid="cover-letter-upload"]').textContent = fields[1].files[0].name;
-  }
-  document.querySelectorAll('button[data-testid="continue-button"]').forEach(b=>{
-    if(!b.parentElement.hidden) b.remove();
-  });
-  if (id !== 'apply/success') document.getElementById(id).hidden = false;
+  if (id === 'apply/review') renderLetter();
+  for (const page of document.querySelectorAll('div[id]')) page.hidden = page.id !== id;
   document.title = id;
 }
 </script>"""
@@ -85,27 +125,66 @@ def create_sample_materials(root: Path) -> None:
         "personal_information:\n  name: Demo\n  surname: Applicant\n  email: demo@example.com\n",
         encoding="utf-8",
     )
-    resume, letter = DOCUMENT_STYLE["B"]
-    pdf = Canvas(str(documents / (resume + ".pdf")))
+    pdf = Canvas(str(documents / "Resume.pdf"))
     pdf.drawString(72, 720, "Demo Applicant - Python Engineer")
+    pdf.showPage()
+    pdf.drawString(72, 720, "Demo Applicant - Selected projects")
     pdf.save()
-    # B 版读取固定段落位置，保留原有模板校验要求的两个项目标记。
-    doc = Document()
-    for text in ("Dear [[company]],", "", "", "", "For AI-Care, example.",
-                 "JoJo Ventures example.", "", "", ""):
-        doc.add_paragraph(text)
-    doc.save(documents / (letter + ".docx"))
+
+
+def sample_documents(job: Job) -> tuple[Path, str]:
+    """只允许使用临时工作目录里为本次模拟生成的材料。"""
+    assert (job.title, job.company) == ("Engineer", "Example")
+    resume = Path.cwd() / "document_folder" / "Resume.pdf"
+    assert resume.is_file()
+    return resume, LETTER
+
+
+def check_materials(driver: WebDriver, expected_review: str, uploads: int = 0) -> dict:
+    """审阅页和输入值分别核对，除换行符外不能忽略缺字、空行或空格。"""
+    values = driver.execute_script("""
+        return {
+            selected: document.querySelector('input[name=resume]:checked')?.value,
+            uploads, letterInputs, letterRedraws, savedLetter,
+            typed: document.querySelector('textarea[name=coverLetter]').value,
+            review: document.querySelector('[data-testid="cover-letter-text"]').textContent
+        };
+    """)
+    assert values["selected"] == RESUME_ID and values["uploads"] == uploads, values
+    assert values["letterInputs"] > 0 and values["letterRedraws"] > 0, values
+    for key in ("typed", "savedLetter"):
+        assert values[key].replace("\r\n", "\n") == LETTER, values
+    review = values["review"].replace("\r\n", "\n")
+    assert review == expected_review, values
+    return dict(resume_id=values["selected"], uploads=values["uploads"],
+                letter_inputs=values["letterInputs"], letter_redraws=values["letterRedraws"],
+                letter_chars=len(LETTER), review_chars=len(review), review_matches=review == LETTER)
+
+
+def offline_service() -> Service:
+    """离线用例只使用已安装的 ChromeDriver，避免自动联网下载。"""
+    installed = which("chromedriver")
+    if installed:
+        return Service(installed)
+    cache = Path.home() / ".wdm/drivers/chromedriver/win64"
+    drivers = sorted(cache.glob("*/chromedriver-win*/chromedriver.exe"))
+    if not drivers:
+        raise FileNotFoundError("请先安装本机 ChromeDriver，离线测试不会联网下载")
+    return Service(str(drivers[-1]))
 
 
 def verify(driver: WebDriver, temp: Path, platform: str) -> None:
     history = JobHistory(temp / "mock.sqlite3")
-    resume = Path("document_folder") / (DOCUMENT_STYLE["B"][0] + ".pdf")
+    resume = temp / "document_folder" / "Resume.pdf"
     checksum = digest(resume)
     from src.preparation.attachments import UploadRecord
     if platform == "jobsdb":
         record = UploadRecord(platform, resume, temp / "resume_versions")
         record.reserve()
-        record.confirm("12345678-1234-1234-abcd-000000000000")
+        record.confirm(RESUME_ID)
+    else:
+        # LinkedIn 仍从 B 版路径读取。只在虚构数据的临时目录里提供文件。
+        copyfile(resume, resume.with_name(DOCUMENT_STYLE["B"][0] + ".pdf"))
     navigate = driver.get
     url = ""
 
@@ -125,23 +204,17 @@ def verify(driver: WebDriver, temp: Path, platform: str) -> None:
             return "about:blank"
         return url
 
-    setup = CoverLetterPDF.__init__
-
-    def pdf_dir(op: CoverLetterPDF) -> None:
-        setup(op)
-        op.out_dir = str(temp)
-
     plan = Plan.parse(dict(platform=platform, hours=336 if platform == "jobsdb" else 1,
                            keywords=["AI engineering"], target=1, submit=True))
     task = Task(plan, pipeline.cycle)
-    # 模拟外部数据，真正执行 DOM 操作、PDF 校验、历史限额和成功回执解析。
+    # 材料和评分均为本地模拟，实际执行 DOM 操作、缓存检查及回执解析。
     with patch.object(driver, "get", local_page), \
          patch.object(type(driver), "current_url", new_callable=PropertyMock, side_effect=current), \
          patch.object(pipeline, "DEFAULT_HISTORY", history.path), \
          patch.object(pipeline.browser, "open_browser", return_value=nullcontext(driver)), \
          patch("src.panel.models.Screen.evaluate", return_value=Decision(9, "技能匹配", "engineering", "Software")), \
          patch("src.panel.models.Screen.__init__", return_value=None), \
-         patch("src.utils.coverLetter.CoverLetterPDF.__init__", pdf_dir), \
+         patch("src.panel.apply.job_documents", side_effect=sample_documents) as documents, \
          patch.object(task, "confirm_submission", return_value=True) as confirm, \
          patch("src.panel.apply.load_answers", return_value={"Years?":"1","Language?":"English","Can you start?":"Yes"}), \
          patch("src.linkedin.resume_cache.remote_digest", side_effect=lambda d, row: (
@@ -154,6 +227,9 @@ def verify(driver: WebDriver, temp: Path, platform: str) -> None:
             assert task.preview.poll()["image"].startswith("/9j/")
             task.preview.clear()
         pipeline.cycle(task)
+        assert documents.call_count == int(platform == "jobsdb")
+        if platform == "jobsdb":
+            check_materials(driver, LETTER)
     assert confirm.call_count == int(platform == "linkedin")
     assert task.counts["sent"] == 1, task.snapshot()
     key = "123" if platform == "jobsdb" else "42"
@@ -196,7 +272,7 @@ def main() -> None:
                  "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"):
         options.add_argument(flag)
     with TemporaryDirectory(dir="log") as folder, webdriver.Chrome(
-            service=_resolve_chrome_service(), options=options) as driver:
+            service=offline_service(), options=options) as driver:
         verify_decision_ui(driver)
         print("approval UI local smoke OK")
         root = Path(folder).resolve()

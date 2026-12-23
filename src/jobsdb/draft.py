@@ -104,7 +104,7 @@ def open_draft(bot: JobsDBEasyApplier, job: Job) -> None:
     bot._application_job_id = job_id
 
 
-def check_profile(driver: WebDriver, job_id: str, resume: Path, letter: Path) -> None:
+def advance_profile(driver: WebDriver, job_id: str) -> None:
     wait = WebDriverWait(driver, 40, ignored_exceptions=(StaleElementReferenceException,))
     wait.until(lambda d: step(d, job_id) == "/profile" and profile_visible(d))
     print("资料页已加载，不更改个人档案")
@@ -114,6 +114,10 @@ def check_profile(driver: WebDriver, job_id: str, resume: Path, letter: Path) ->
         raise ValueError("个人资料页有确认弹窗，停止自动操作")
     wait.until(lambda d: d.find_elements(By.CSS_SELECTOR, 'button[data-testid="review-submit-application"]'))
     wait.until(lambda d: d.find_elements(By.CSS_SELECTOR, '[data-testid="resume-upload"], [data-testid="edit-resume"]'))
+
+
+def check_profile(driver: WebDriver, job_id: str, resume: Path, letter: Path) -> None:
+    advance_profile(driver, job_id)
     print("已到审阅页，未点击提交。两份文件名回显", attachments_visible(driver, resume.name, letter.name))
     print("审阅页文件标志", [el.get_attribute("data-testid") for el in driver.find_elements(
         By.CSS_SELECTOR, '[data-testid^="cover-letter-"], [data-testid^="resume-"]')])

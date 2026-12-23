@@ -1,5 +1,7 @@
 # 香港岗位工作台 · 分支使用和跨设备合并
 
+> 2026-12-23 在 `79f8c78` 后追加 [JobsDB 缺件修复和回归说明](2026-12-23-jobsdb-text.md)。后续合并请同时保留材料生成、工作台消费、页面回读和测试。
+
 本分支 `feat/hk-application-harness` 的起点为 `origin/feat/linkedin-form-reliability` 的 `988cbf8`，先经过 Windows 环境提交 `4635ce7`，再增加本次功能。没有合入另一台电脑的未发布代码、原目录的 `resort/crawling` 或 `main`。设计与替换边界见 [岗位到草稿的调用链](design/hk-application-harness.md)。其他香港来源及对 JobOps 的取舍见[渠道调研](2026-12-23-hk-channels.md)。
 
 ## 在另一台电脑从 GitHub 接手
@@ -37,7 +39,7 @@ $py = ".\.venv\Scripts\python.exe"
 .\Start-Panel.cmd --no-open
 ```
 
-访问 [工作台](http://127.0.0.1:8765/) 和 [本机材料服务](http://127.0.0.1:3000/)。启动服务不会自动搜索。默认选择 OpenRouter 双轮复核。两站均可勾选「匹配后生成草稿」，只处理 strong、stretch。正文明确要求时才附求职信。新模式不能提交，真实投递开关属于旧模式。旧模式不会自动选择本分支生成的材料。旧版独立 JobsDB CLI 的简历库来源问题仍见前文。
+访问 [工作台](http://127.0.0.1:8765/) 和 [本机材料服务](http://127.0.0.1:3000/)。启动服务不会自动搜索。默认选择 OpenRouter 双轮复核。两站均可勾选「匹配后生成草稿」，只处理 strong、stretch。JobsDB 默认生成纯文本求职信，LinkedIn 在正文明确要求时附信。双轮复核不能提交。工作台的 JobsDB 申请入口单独读取核对过的本机逐岗草稿，不再加载 Word 模板。旧版独立 JobsDB CLI 的简历库来源问题仍见前文。
 
 | 私有输入 | 谁读取、怎么准备 |
 | --- | --- |
@@ -61,7 +63,7 @@ $py = ".\.venv\Scripts\python.exe"
 & $py -X utf8 main.py harness --lever https://jobs.lever.co/intropic/4a3e66e5-da8c-4247-a596-f6b36167907c
 ```
 
-只复核时省略 `--draft`。生成材料时 `--letter none` 跳过求职信，`--letter required` 用于已核实必填的情况。默认 unknown 只识别明确措辞，表单独有的要求无法提前知道。对同一 ID 重复执行会拦截创建，不能靠再次运行追加附件。
+只复核时省略 `--draft`。生成材料时 `--letter none` 跳过求职信，`--letter required` 用于已核实必填的情况。JobsDB 默认 text。其他来源默认 unknown，只识别明确措辞。对同一 ID 重复执行会拦截创建，不能靠再次运行追加附件。
 
 输出位于 `data_folder/harness/jobs/<platform>/<id>/`。先读 screen.json、selection.json、requirements.json，查看入选理由、经历顺序及技能取舍。before.json 与 verify.json 是同一职位条件下的主简历、最终草稿检查。若比较了两组写法，另见 headings.json。以 manifest.json 确认成功，读取 CV.pdf 和可选的 Cover-Letter.pdf，逐页 PNG 可回看。写入中断时先核对 matcher.json 和上游已有记录。缺少清单的目录不准直接作为投递材料。此版不自动覆盖或续写已有草稿。
 
@@ -110,7 +112,7 @@ git diff --stat HEAD...local-bundle/hk-harness
 | 工作台没有双轮复核或草稿开关 | 核对当前工作树和提交，旧任务空闲后从本目录启动 `.\Start-Panel.cmd --restart --no-open`，刷新浏览器 |
 | 模型未发送或暂停 | 看运行记录和 `main.py harness --budget`。正文过短、疑似提示指令、价格上限、未结算的网络失败都会阻止后续判断，切勿直接清空账本 |
 | 材料服务启动后看不到主简历 | Git 不携带私人数据。检查本机 3000 和 8000 两端服务是否来自同一上游目录，核实上游主简历编号和本机 profile |
-| 只有 CV，没有求职信 | 看 manifest.json 的 letter。未确认必须提供时不会生成。表单才能确认的要求需要在首次生成前人工指定 |
+| 只有 CV，没有求职信 | 检查 manifest.json 的 letter。JobsDB 工作台只接受 text 及对应的 Cover-Letter.txt，其他平台在未确认必须提供时可能只生成 CV |
 | 同一岗位提示已有写入 | 先看 matcher.json 的 pending 和上游草稿，检查是否已生成或被人工编辑。删除标记后强行重试可能重复创建 |
 | 按钮没有继续 | 先核对岗位身份、表单是否切换、答案是否被恢复、文件名和报错。未知提交结果先查平台回执，不要反复点击 |
 

@@ -396,14 +396,23 @@ class JobsDBEasyApplier(BaseEasyApplier):
             if self.driver.current_window_handle == main_window and "/job/" in urlsplit(self.driver.current_url).path:
                 self.driver.get(self._listing_url)
 
-    def submit_review(self, button: WebElement, before_submit: Callable[[], None] | None = None) -> str:
+    def submit_review(self, button: WebElement, before_submit: Callable[[], None] | None = None,
+                      *, letter_text: str | None = None) -> str:
         self._require_application_page()
         if urlsplit(self.driver.current_url).path.rstrip("/") != f"/job/{self._application_job_id}/apply/review":
             raise ValueError("尚未到达对应职位的审阅页")
-        resume = os.path.basename(self.cover_letter_operator.get_resume_path())
-        letter = os.path.basename(self.cover_letter_operator.get_cover_letter_path())
-        if not self.allow_submit or not attachments_visible(self.driver, resume, letter):
+        if not self.allow_submit:
             return "NEEDS_REVIEW"
+        if letter_text is not None:
+            from src.jobsdb.text_application import review_matches
+            if not review_matches(self.driver, "Resume.pdf", letter_text):
+                return "NEEDS_REVIEW"
+        else:
+            # 保留旧版独立脚本的文件核验。工作台显式传入文本，不能回退到文件上传。
+            resume = os.path.basename(self.cover_letter_operator.get_resume_path())
+            letter = os.path.basename(self.cover_letter_operator.get_cover_letter_path())
+            if not attachments_visible(self.driver, resume, letter):
+                return "NEEDS_REVIEW"
         job_id = self._application_job_id
         if before_submit:
             before_submit()
@@ -423,6 +432,23 @@ class JobsDBEasyApplier(BaseEasyApplier):
         if (destination.scheme != "https" or destination.netloc != "hk.jobsdb.com"
                 or not (destination.path == base or destination.path.startswith(base + "/"))):
             raise ValueError("当前页面不是该职位的 JobsDB 站内申请页")
+
+    def stage_text_resume(self, source: Path) -> str:
+        """工作台只处理本轮简历，不等待或查找求职信上传框。"""
+        self._require_application_page()
+        if step(self.driver, self._application_job_id) != "":
+            raise ValueError("不是目标职位的材料页")
+        selector = "input#resume-fileFile[data-testid='file-input']"
+
+        def upload() -> None:
+            self._require_application_page()
+            inputs = self.driver.find_elements(By.CSS_SELECTOR, selector)
+            if len(inputs) != 1 or inputs[0].get_attribute("type") != "file":
+                raise ValueError("无法确认唯一的简历上传框")
+            inputs[0].send_keys(str(source))
+
+        return select_or_upload(self.driver, source, upload, self.cache_only,
+                                self.history.path.parent / "resume_versions")
 
     def document_page_control(self) -> None:
         wait_for_upload_fields(self.driver)

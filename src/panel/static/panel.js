@@ -41,6 +41,9 @@ function caption(){
       ? "双轮复核会将岗位和 env/harness_profile.json 中的技术摘要发给 OpenRouter。请先脱敏，累计上限 5 美元。"
       : "工程 / AI ≥ "+limits.engineering+" 分，其他 ≥ "+limits.other+" 分。忽略年龄和工龄，排除金融业务及其他硬条件不符的岗位。";
   }
+  if (site==="jobsdb" && config?.thresholds) {
+    $("policy").textContent+=" 请先核对平台使用权限。JobsDB 投递前需用双轮复核生成匹配当前职位的 CV 和纯文本求职信，缺件将转待核对。";
+  }
   $("start").textContent = $("submit").checked ? "启动真实投递" : $("draft").checked ? "开始筛选并生成草稿" : "开始筛选";
   if(!last.state || last.state==="idle"){
     $("goal").textContent = "/ "+$("target").value;
@@ -242,7 +245,7 @@ $("form").onsubmit=e=>{
   if(!plan.submit) return start();
   ask("确认启动真实投递？",names[site]+(plan.headless?" · 无头":" · 有头")+" · "+duration(plan.hours)+" · 最多 "+plan.target+" 份\n"+
     plan.keywords.join(" → ")+"\n\n首次使用的简历版本可能上传为 Resume.pdf。"+
-    (site==="linkedin"?"每份申请在审阅页等待你确认。":"JobsDB 会附带求职信并自动提交。")+"关闭网页后任务仍在后台运行。",start);
+    (site==="linkedin"?"每份申请在审阅页等待你确认。":"JobsDB 只使用与职位原文一致的定制简历和纯文本求职信，符合条件时会提交。请先确认平台允许本次操作。")+"关闭网页后任务仍在后台运行。",start);
 };
 $("stop").onclick=()=>sync("stop",{id:last.id});
 $("resume").onclick=()=>sync("resume",{id:last.id});

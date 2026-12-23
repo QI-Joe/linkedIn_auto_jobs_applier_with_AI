@@ -130,7 +130,7 @@ class Task:
         self.note(f"{key} · {choice} · {message}")
         if self.audit_path:
             row = dict(time=datetime.now().astimezone().isoformat(), platform=job.platform,
-                       job_id=key, resume=choice, message=message)
+                       job_id=key, title=job.title, company=job.company, resume=choice, message=message)
             try:
                 with self.audit_path.with_suffix(".attachments.jsonl").open("a", encoding="utf-8") as log:
                     log.write(json.dumps(row, ensure_ascii=False) + "\n")
