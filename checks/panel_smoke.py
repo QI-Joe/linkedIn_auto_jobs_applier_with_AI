@@ -1,11 +1,14 @@
 """只打开本机 data: 页面，把两站从列表到回执的模拟流程写进临时库。"""
 from contextlib import nullcontext
+import os
 from pathlib import Path
 from threading import Thread
 from tempfile import TemporaryDirectory
 from unittest.mock import PropertyMock, patch
 from urllib.parse import quote
 
+from docx import Document
+from reportlab.pdfgen.canvas import Canvas
 from selenium import webdriver
 from selenium.webdriver.remote.webdriver import WebDriver
 from selenium.webdriver.common.by import By
@@ -70,6 +73,28 @@ LI = """
 <section><div><h2>About the job</h2></div>
 <p data-testid="expandable-text-box">Build Python AI applications and deliver software.</p></section>
 """
+
+
+def create_sample_materials(root: Path) -> None:
+    """与运行目录隔离，测试无需读取真实简历、联系方式和站内缓存。"""
+    documents = root / "document_folder"
+    documents.mkdir()
+    profile = root / "env"
+    profile.mkdir()
+    (profile / "plain_text_resume.yaml").write_text(
+        "personal_information:\n  name: Demo\n  surname: Applicant\n  email: demo@example.com\n",
+        encoding="utf-8",
+    )
+    resume, letter = DOCUMENT_STYLE["B"]
+    pdf = Canvas(str(documents / (resume + ".pdf")))
+    pdf.drawString(72, 720, "Demo Applicant - Python Engineer")
+    pdf.save()
+    # B 版读取固定段落位置，保留原有模板校验要求的两个项目标记。
+    doc = Document()
+    for text in ("Dear [[company]],", "", "", "", "For AI-Care, example.",
+                 "JoJo Ventures example.", "", "", ""):
+        doc.add_paragraph(text)
+    doc.save(documents / (letter + ".docx"))
 
 
 def verify(driver: WebDriver, temp: Path, platform: str) -> None:
@@ -174,9 +199,17 @@ def main() -> None:
             service=_resolve_chrome_service(), options=options) as driver:
         verify_decision_ui(driver)
         print("approval UI local smoke OK")
-        for site in ("jobsdb", "linkedin"):
-            verify(driver, Path(folder).resolve(), site)
-            print(site, "local smoke OK")
+        root = Path(folder).resolve()
+        create_sample_materials(root)
+        # 表单逻辑按当前目录读取 env/，模拟记录也应随临时目录清理。
+        previous = Path.cwd()
+        try:
+            os.chdir(root)
+            for site in ("jobsdb", "linkedin"):
+                verify(driver, root, site)
+                print(site, "local smoke OK")
+        finally:
+            os.chdir(previous)
 
 
 if __name__ == "__main__":

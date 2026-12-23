@@ -1,10 +1,7 @@
 -r requirement.txt
-# Direct dependencies, pinned to the working environment snapshot
-# (the venv currently runs on langchain 1.x, not the older 0.2.x values that
-# were previously listed here). A fresh `pip install -r requirements.txt`
-# should reproduce a runnable environment.
-# NOTE: lib_resume_builder_AIHawk currently depends on Windows COM (win32com),
-# so the LinkedIn resume-building (choose_style) path is Windows-only for now.
+# Legacy dependencies. For the tested Windows panel use requirements-panel-win-py310.lock.
+# The old Git URL for lib_resume_builder_AIHawk now resolves to an unrelated
+# repository. Legacy run_jobsdb still needs a separately verified copy of Resume.
 langchain==1.0.3
 langchain-community==0.4.1
 langchain-core==1.0.3
@@ -17,4 +14,3 @@ openai==2.7.1
 python-dotenv
 pywin32==311; sys_platform == 'win32'
 regex==2024.7.24
-git+https://github.com/feder-cr/lib_resume_builder_AIHawk.git

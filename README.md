@@ -1,5 +1,7 @@
 # JobsDB 与 LinkedIn 申请工具 V1
 
+Windows 工作台请先读[可复现环境与跨设备合并说明](markdown/2026-12-23-windows-panel.md)。本分支以 `988cbf8` 为基线，使用 Python 3.10.20 x64 和 `requirements-panel-win-py310.lock`。旧版简历库的 Git 地址已指向其他项目，不能用来恢复旧版 JobsDB 命令行。
+
 从 [当前使用说明](markdown/README.md) 开始。架构与运行边界见 [设计索引](markdown/design/README.md)。
 
 默认入口用于导入、排序和按模板准备材料。`--platform` 必须放在第一位才会进入在线申请入口。**在线审阅也可能上传真实附件**。只有显式传入 `--submit` 才允许程序点击最终提交。
@@ -16,7 +18,7 @@ $py = ".\.venv\Scripts\python.exe"
 & $py -X utf8 -m unittest discover -s checks -p "check_*.py"
 ```
 
-仓库不附带账号、真实简历、浏览器会话或私有页面快照。缺少私有样本或完整模型依赖时，对应测试会明确标为跳过。JobsDB 在线入口还需要 `requirements.txt` 与 Windows 桌面版 Word。
+仓库不附带可用的私人材料和登录会话。仅安装 `requirement.txt` 可运行基础离线功能。工作台 JobsDB 从 DOCX 读取段落，通过 Chrome 打印 PDF。旧版 `--platform jobsdb` 另需 Windows 桌面版 Word 和经核验的 `lib_resume_builder_AIHawk`。
 
 ## 准备最小输入
 
