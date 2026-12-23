@@ -1,5 +1,6 @@
 """单个真实 JobsDB 草稿验收。只允许 Quick Apply、上传、明确答案和 Continue。"""
 import argparse
+from collections.abc import Callable
 import json
 from pathlib import Path
 import re
@@ -25,7 +26,7 @@ from src.preparation.materials import digest
 from src.utils.job import Job
 
 
-def answer_form(driver: WebDriver, job_id: str, page: str, folder: Path, seconds: int) -> None:
+def answer_form(driver: WebDriver, job_id: str, page: str, folder: Path, seconds: int) -> Callable[[], None]:
     form = WebDriverWait(driver, 15).until(lambda d: d.find_element(By.TAG_NAME, "form"))
     questions = fill_questions(html.fromstring(form.get_attribute("outerHTML")), {})
     if not questions:
@@ -38,7 +39,7 @@ def answer_form(driver: WebDriver, job_id: str, page: str, folder: Path, seconds
     answers = json.loads(answer_file.read_text(encoding="utf-8-sig"))
     if answers["job_id"] != job_id:
         raise ValueError("答案与职位 ID 不同")
-    fill_confirmed(driver, job_id, page, form, questions, answers["answers"])
+    return fill_confirmed(driver, job_id, page, form, questions, answers["answers"])
 
 
 def inspect_documents(driver: WebDriver) -> None:
@@ -111,8 +112,8 @@ def run(driver: WebDriver, job_id: str, title: str, style: str, folder: Path, se
     stage = wait.until(lambda d: step(d, job_id))
     print("当前步骤", stage)
     if stage in ("/role-requirements", "/role-requirement"):
-        answer_form(driver, job_id, stage, folder, seconds)
-        checked_continue(driver, job_id, stage)
+        verify_answers = answer_form(driver, job_id, stage, folder, seconds)
+        checked_continue(driver, job_id, stage, verify_answers)
         wait.until(lambda d: step(d, job_id) == "/profile")
     check_profile(driver, job_id, resume, letter)
 

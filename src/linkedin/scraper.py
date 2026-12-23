@@ -63,7 +63,16 @@ def step_key(dialog: WebElement, label: str) -> tuple[str, ...]:
     parts = [label]
     for node in dialog.find_elements(By.CSS_SELECTOR, "h2,h3,legend,label,[role=heading],[role=progressbar]"):
         if node.is_displayed():
-            parts.append(node.get_attribute("aria-valuenow") or node.text.strip())
+            parts.append(node.get_attribute("aria-valuenow") or node.get_attribute("aria-valuetext") or node.text.strip())
+    # 两个连续的 Yes/No 题组常用同样的标签。题干可能只在组前的段落中。
+    for group in dialog.find_elements(By.CSS_SELECTOR, 'fieldset,[role="radiogroup"],[role="group"]'):
+        if not group.is_displayed():
+            continue
+        if group.get_attribute("aria-label") or group.get_attribute("aria-labelledby"):
+            parts.append(group.accessible_name)
+        for node in group.find_elements(By.XPATH, './preceding-sibling::*[1][self::p] | ./p[1]'):
+            if node.is_displayed():
+                parts.append(node.text.strip())
     for node in dialog.find_elements(By.CSS_SELECTOR, "input,select,textarea"):
         parts.append(node.get_attribute("type") or node.tag_name)
         if node.get_attribute("aria-labelledby") or node.get_attribute("aria-label"):
@@ -76,7 +85,17 @@ def changed_step(driver: WebDriver, previous: tuple[str, ...]) -> bool:
         step = dialog_step(driver)
         if step and invalid_message(step[0]):
             raise InvalidAnswer("Invalid input")
-        return bool(step and step_key(step[0], step[1]) != previous)
+        if not step:
+            return False
+        dialog, label, _ = step
+        # 页面切换有时先显示一个仅含 Next 的加载框，不能登记成真实的新步骤。
+        if dialog.get_attribute("aria-busy") == "true" or any(
+                item.is_displayed() for item in dialog.find_elements(By.CSS_SELECTOR, '[aria-busy="true"]')):
+            return False
+        if label != "Submit application" and not (resume_step(dialog) or dialog.find_elements(
+                By.CSS_SELECTOR, 'input:not([type=hidden]),select,textarea')):
+            return False
+        return step_key(dialog, label) != previous
     except StaleElementReferenceException:
         return False
 
@@ -102,7 +121,11 @@ class InvalidAnswer(ValueError):
 
 def invalid_message(dialog: WebElement) -> bool:
     # LinkedIn 有些数字题渲染为普通文本框，点 Review 后才显示纯文本错误。
-    return any(line.strip().casefold() == "invalid input" for line in dialog.text.splitlines())
+    if any(line.strip().casefold() == "invalid input" for line in dialog.text.splitlines()):
+        return True
+    # 表单框架也可把告警挂在弹窗旁边。只核对紧邻的可见告警，排除页面其他内容。
+    alerts = dialog.find_elements(By.XPATH, './following-sibling::*[1][@role="alert"]')
+    return any(node.is_displayed() and node.text.strip().casefold() == "invalid input" for node in alerts)
 
 
 def needs_input(dialog: WebElement) -> bool:

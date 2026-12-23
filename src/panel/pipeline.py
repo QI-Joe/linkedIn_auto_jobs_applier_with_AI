@@ -63,6 +63,8 @@ def process(task: Task, driver: WebDriver, db: JobHistory, screen: Screen,
     if previous and previous[1] == task.keyword and not deadline and previous[0].apply_method == card.apply_method:
         return
     check_budget(task, db)
+    with task.lock:
+        task.preview.bind(key)
     job = browser.detail(driver, task, page, card)
     if not job:
         if plan.platform == "linkedin":
@@ -88,18 +90,38 @@ def process(task: Task, driver: WebDriver, db: JobHistory, screen: Screen,
     task.check()
     try:
         decision = screen.evaluate(job)
-    except ValueError:
+    except (ValueError, RuntimeError) as exc:
+        if plan.model == "harness":
+            raise Pause(f"{key} 双轮复核已暂停 · {exc}") from None
         raise Pause(f"{key} 评分结果无效，需要岗位分类、1–10 分的整数和理由，已暂停") from None
     except Exception as exc:
         raise Pause(f"{key} 模型评分失败（{type(exc).__name__}），请检查密钥、余额和网络") from None
     task.explain(job, decision)
     task.check()
     if not decision.passed:
-        if decision.category == "blocked":
+        if decision.category == "blocked" or decision.action == "review":
             task.follow_up(job, decision.reason)
-        task.record(key, "skipped")
+        task.record(key, "screen_review" if decision.action == "review" else "skipped")
         return
     if not plan.submit:
+        if plan.draft:
+            from src.harness.workflow import destination, letter_requirement, prepare_job
+
+            folder = destination(job)
+            if not decision.verdict:
+                raise Pause("缺少双轮筛选记录，无法生成材料")
+            if (folder / "matcher.json").exists():
+                task.follow_up(job, "本机已有草稿或写入待核对，请核对职位版本和材料")
+                task.record(key, "review")
+                return
+            letter = letter_requirement(job.description)
+            task.note(f"{key} · 正在用 Resume Matcher 生成本地草稿")
+            try:
+                prepare_job(job, screen.profile, decision.verdict, screen.router, letter)
+            except (ValueError, RuntimeError, OSError) as exc:
+                raise Pause(f"{key} 材料生成停止（{type(exc).__name__}），请核对本机服务和 {folder}") from None
+            note = "含求职信" if letter == "required" else "未确认求职信要求，仅 CV"
+            task.note(f"{key} · 草稿保存在 {folder}（{note}），未上传", "ok")
         task.record(key, "matched")
         return
 
@@ -142,6 +164,8 @@ def cycle(task: Task) -> None:
     try:
         screen = Screen(task.plan.model)
     except Exception as exc:
+        if task.plan.model == "harness":
+            raise Pause("请核对 env/harness_profile.json 和 OpenRouter 密钥配置") from None
         raise Pause(f"模型初始化失败（{type(exc).__name__}），请检查所选模型的 API Key") from None
     with browser.open_browser(headless=task.plan.headless) as driver:
         driver.set_page_load_timeout(35)
@@ -154,6 +178,8 @@ def cycle(task: Task) -> None:
                 check_budget(task, db)
                 task.note(f"正在检索 · {word} · 第 {page} 页")
                 observed = datetime.now(timezone.utc)
+                with task.lock:
+                    task.preview.bind()
                 result = browser.listing(driver, task, page)
                 task.preview.capture(driver, f"搜索结果 · 第 {page} 页")
                 ids = {card.get_platform_data("job_id") for card in result.cards}

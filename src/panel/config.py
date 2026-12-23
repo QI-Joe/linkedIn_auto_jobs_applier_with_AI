@@ -3,6 +3,7 @@ from dataclasses import dataclass
 
 HOURS = {"jobsdb": (24, 72, 168, 336, 744), "linkedin": (1, 24, 168, 336, 720)}
 MODELS = {
+    "harness": ("openrouter", "DeepSeek Flash + Pro", "OpenRouter · 双轮复核"),
     "deepseek": ("deepseek", "deepseek-flash", "DeepSeek Flash · 官方"),
     "router": ("openrouter", "deepseek/deepseek-v4-flash-0731", "DeepSeek V4 Flash 0731 · OpenRouter"),
     "qwen4": ("openrouter", "qwen/qwen4-35b-a3b", "Qwen4 35B · OpenRouter"),
@@ -21,6 +22,7 @@ class Plan:
     model: str
     submit: bool
     headless: bool
+    draft: bool = False
 
     @classmethod
     def parse(cls, data: dict) -> "Plan":
@@ -31,6 +33,11 @@ class Plan:
             raise ValueError("请选择平台支持的时间范围")
         if not isinstance(model, str) or model not in MODELS or type(submit) is not bool:
             raise ValueError("模型或提交模式无效")
+        if model == "harness" and submit:
+            raise ValueError("双轮复核只生成建议，请关闭真实投递")
+        draft = data.get("draft", False)
+        if type(draft) is not bool or (draft and model != "harness"):
+            raise ValueError("自动生成本机草稿需要双轮复核")
         # 不自动打开外部窗口；需要处理登录或验证时由用户显式选有头。
         headless = data.get("headless", True)
         if type(headless) is not bool:
@@ -45,4 +52,4 @@ class Plan:
                 raise ValueError("每个关键词需要 1 到 160 个可见字符")
             if word.strip() not in queue:
                 queue.append(word.strip())
-        return cls(site, tuple(queue), hours, target, model, submit, headless)
+        return cls(site, tuple(queue), hours, target, model, submit, headless, draft)

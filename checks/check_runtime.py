@@ -36,8 +36,9 @@ class RuntimeTests(unittest.TestCase):
         self.bot.cover_letter_operator = Mock()
         self.bot.cover_letter_operator.get_resume_path.return_value = "Resume.pdf"
         self.bot.cover_letter_operator.get_cover_letter_path.return_value = "Cover Letter.pdf"
-        self.bot.driver.find_elements.side_effect = lambda by, q: (
-            [Mock()] if "resume-upload" in q or "cover-letter-upload" in q else [])
+        self.markers = {"resume-upload": Mock(text="Resume.pdf"), "cover-letter-upload": Mock(text="Cover Letter.pdf")}
+        self.bot.driver.find_elements.side_effect = lambda by, q: [
+            marker for key, marker in self.markers.items() if key in q]
         self.bot.driver.find_element.return_value.text = "Resume.pdf\nCover Letter.pdf"
 
     def test_empty_listing_reports_error(self) -> None:
@@ -136,6 +137,15 @@ class RuntimeTests(unittest.TestCase):
     def test_no_cover_letter_in_review(self) -> None:
         self.bot.driver.current_url = self.job.link + "/apply/review"
         self.bot.driver.find_element.return_value.text = "Resume.pdf"
+        self.markers.pop("cover-letter-upload")
+        button = Mock()
+        self.assertEqual(self.bot.submit_review(button), "NEEDS_REVIEW")
+        button.click.assert_not_called()
+        self.assertFalse(self.history.attempts(date.today()))
+
+    def test_review_does_not_accept_names_from_history_list(self) -> None:
+        self.bot.driver.current_url = self.job.link + "/apply/review"
+        self.markers["cover-letter-upload"].text = "Previous-Cover Letter.pdf"
         button = Mock()
         self.assertEqual(self.bot.submit_review(button), "NEEDS_REVIEW")
         button.click.assert_not_called()

@@ -82,8 +82,8 @@ def jobsdb(driver: WebDriver, db: JobHistory, job: Job, guard: Callable[[], None
         pending = missing_questions(questions, answers)
         if pending:
             return pending
-        fill_confirmed(driver, key, stage, form, questions, answers)
-        checked_continue(driver, key, stage)
+        verify_answers = fill_confirmed(driver, key, stage, form, questions, answers)
+        checked_continue(driver, key, stage, verify_answers)
     guard()
     check_profile(driver, key, Path(op.get_resume_path()), op.pdf)
     body = " ".join(driver.find_element(By.TAG_NAME, "body").text.split())

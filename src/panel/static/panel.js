@@ -3,16 +3,16 @@ const $ = id => document.getElementById(id);
 const names = {jobsdb:"JobsDB", linkedin:"LinkedIn"};
 const states = {idle:"待启动", running:"运行中", paused:"已暂停",
                 stopping:"停止中", stopped:"已停止", done:"已结束"};
-let config, site = "linkedin", last = {}, busy = false, closed = false, promptAction;
+let config, site = "linkedin", last = {}, busy = false, polling = false, closed = false, promptAction;
 const drafts = {
-  jobsdb:{keywords:["AI engineering","software engineering"], hours:336, target:30, model:"deepseek", headless:true},
-  linkedin:{keywords:["AI Engineer", "Machine Learning Engineer", "software engineering"], hours:1, target:20, model:"deepseek", headless:true}
+  jobsdb:{keywords:["AI engineering","software engineering"], hours:336, target:30, model:"harness", headless:true},
+  linkedin:{keywords:["AI Engineer", "Machine Learning Engineer", "software engineering"], hours:1, target:20, model:"harness", headless:true}
 };
 function duration(n) {return n===1 ? "近 1 小时" : "近 "+ n/24 +" 天";}
 function readPlan() {
   return {platform:site, keywords:$("keywords").value.split("\n").map(w=>w.trim()).filter(Boolean),
           hours:Number($("hours").value), model:$("model").value, target:Number($("target").value),
-          headless:$("mode").value==="headless", submit:$("submit").checked};
+          headless:$("mode").value==="headless", submit:$("submit").checked, draft:$("draft").checked};
 }
 function loadPlan(platform, plan) {
   site = platform;
@@ -23,10 +23,25 @@ function loadPlan(platform, plan) {
   for(const key of ["hours","model","target"]) $(key).value=plan[key];
   $("mode").value=plan.headless?"headless":"headed";
   $("submit").checked = !!plan.submit;
+  $("draft").checked = !!plan.draft;
   caption();
 }
 function caption(){
-  $("start").textContent = $("submit").checked ? "启动真实投递" : "开始筛选";
+  const multi = $("model").value === "harness";
+  if(!multi) $("draft").checked=false;
+  $("draftBox").hidden=!multi;
+  $("draft").disabled=!multi;
+  $("draftInfo").hidden=!$("draft").checked;
+  if(multi) $("submit").checked=false;
+  $("submit").disabled=multi;
+  $("submitHint").textContent=multi ? "双轮复核不提交" : "关闭时只筛选";
+  if(config?.thresholds){
+    const limits=config.thresholds;
+    $("policy").textContent=multi
+      ? "双轮复核会将岗位和 env/harness_profile.json 中的技术摘要发给 OpenRouter。请先脱敏，累计上限 5 美元。"
+      : "工程 / AI ≥ "+limits.engineering+" 分，其他 ≥ "+limits.other+" 分。忽略年龄和工龄，排除金融业务及其他硬条件不符的岗位。";
+  }
+  $("start").textContent = $("submit").checked ? "启动真实投递" : $("draft").checked ? "开始筛选并生成草稿" : "开始筛选";
   if(!last.state || last.state==="idle"){
     $("goal").textContent = "/ "+$("target").value;
     $("unit").textContent = $("submit").checked ? "已提交" : "已匹配";
@@ -40,6 +55,7 @@ function render(s) {
   document.body.classList.toggle("active",active);
   $("settings").disabled = active;
   $("start").disabled = active;
+  for(const key of ["resume","shutdown","approve","decline"]) $(key).disabled=false;
   if(active) $("start").textContent = "任务配置已锁定";
   else caption();
   $("stop").hidden = !active;
@@ -64,7 +80,7 @@ function render(s) {
     return;
   }
   if(plan) {
-    $("title").textContent=names[plan.platform]+(plan.submit?" · 真实投递":" · 仅筛选");
+    $("title").textContent=names[plan.platform]+(plan.submit?" · 真实投递":plan.draft?" · 筛选与草稿":" · 仅筛选");
     $("current").textContent = s.keyword || "准备中";
     $("summary").textContent = duration(plan.hours)+" · "+(plan.headless?"无头":"有头")+" · "+config.models[plan.model];
     $("scores").hidden = s.scored === undefined;
@@ -103,31 +119,48 @@ function render(s) {
     });
     $("events").replaceChildren(...rows);
   }
-  if(s.id!==last.id || s.state!=="running") clearFrame();
+  // 一轮任务中可能连续审批多份申请，甚至重新审阅同一职位。
+  if(s.state!=="running") clearFrame();
+  else if(s.id!==last.id || s.preview_job_id!==last.preview_job_id ||
+          pending?.job_id!==last.approval?.job_id || pending?.token!==last.approval?.token)
+    clearFrame("等待当前岗位画面…");
   last=s;
   if($("preview").open && !document.hidden && s.state==="running") updateFrame();
 }
-let frameTicket=0;
+let frameTicket=0, fetchingFrame=false;
 function clearFrame(message="启动任务后可查看"){
   frameTicket++;
+  fetchingFrame=false;
   $("frame").hidden=true;
   $("frame").removeAttribute("src");
   $("frameInfo").textContent=message;
 }
 async function updateFrame(){
-  const id=last.id, ticket=++frameTicket;
   if(last.state!=="running" || closed) return;
   const view=$("preview").open && !document.hidden;
   if(!view) clearFrame();
+  if(fetchingFrame) return;
+  const ticket=++frameTicket, id=last.id;
+  const job_id=last.approval?.job_id ?? last.preview_job_id ?? "";
+  const token=last.approval?.token ?? "";
+  fetchingFrame=view;
   try{
-    const frame=await api("preview",{id,view});
+    const frame=await api("preview",{id,view,job_id,token});
     if(ticket!==frameTicket || id!==last.id || !view || last.state!=="running") return;
-    if(!frame.image) return clearFrame("等待下一步画面…");
+    if(!frame.image || frame.job_id!==job_id || frame.token!==token)
+      return clearFrame("等待下一步画面…");
+    // 先解码再显示，损坏的图像不能让上一帧留在审阅卡片中。
+    const image=new Image();
+    image.src="data:image/jpeg;base64,"+frame.image;
+    await image.decode();
+    if(ticket!==frameTicket) return;
     $("frameInfo").textContent=frame.time+" · "+frame.caption;
-    $("frame").src="data:image/jpeg;base64,"+frame.image;
+    $("frame").src=image.src;
     $("frame").hidden=false;
   }catch{
     if(ticket===frameTicket) clearFrame("预览暂不可用，任务状态见运行记录");
+  }finally{
+    if(ticket===frameTicket) fetchingFrame=false;
   }
 }
 $("preview").ontoggle=updateFrame;
@@ -135,21 +168,28 @@ document.addEventListener("visibilitychange",()=>{if($("preview").open) updateFr
 async function api(path, data) {
   const options=data ? {method:"POST",headers:{"Content-Type":"application/json","X-Panel":"local"},
                         body:JSON.stringify(data)} : {};
+  // 本机服务失去响应时释放轮询，绝不因超时重发命令。
+  options.signal=AbortSignal.timeout(10000);
   const res=await fetch("/api/"+path,options);
   const value=await res.json();
   if(!res.ok) throw Error(value.error||"请求被拒绝");
   return value;
 }
 async function sync(action="status", data) {
-  if(closed || busy && action==="status") return;
+  // 每次只容许一个状态请求在途。新命令可抢先，旧状态不得覆盖该命令的结果。
+  if(closed || busy || (polling && action==="status")) return;
   const ticket=++sync.version;
-  if(action!=="status") busy=true;
+  if(action==="status") polling=true;
+  else {
+    busy=true;
+    if(action==="decide") clearFrame("正在核对审批状态…");
+    for(const key of ["settings","start","stop","resume","shutdown","approve","decline"]) $(key).disabled=true;
+    if(action==="start") $("start").textContent="正在启动…";
+  }
   try {
     if(!config){
       config=await api("config");
       $("model").replaceChildren(...Object.entries(config.models).map(([v,n])=>new Option(n,v)));
-      const limits=config.thresholds;
-      if(limits) $("policy").textContent="工程 / AI ≥ "+limits.engineering+" 分，其他 ≥ "+limits.other+" 分。忽略年龄和工龄，排除金融业务及其他硬条件不符的岗位。";
       loadPlan(site,drafts[site]);
     }
     const s=await api(action,data);
@@ -161,18 +201,20 @@ async function sync(action="status", data) {
     if(closed) for(const input of document.querySelectorAll("button, fieldset")) input.disabled=true;
   } catch(e) {
     if(ticket!==sync.version) return;
+    // 请求失败不等于后台未执行，在下一份有效状态到达前锁定操作。
+    for(const key of ["start","resume","approve","decline","shutdown"]) $(key).disabled=true;
     if(action==="status"){
       clearFrame("连接中断");
       $("connection").textContent="连接中断";
       $("connection").className="";
-      $("start").disabled=true;
     } else {
       $("error").hidden=false;
-      $("error").textContent=e.message;
+      $("error").textContent=e.name==="TimeoutError" ? "响应超时，正在核对任务状态，请勿重复操作" : e.message;
       setTimeout(()=>$("error").hidden=true,5000);
     }
   } finally {
-    if(ticket===sync.version) busy=false;
+    if(action==="status") polling=false;
+    else busy=false;
   }
 }
 sync.version=0;
@@ -185,9 +227,12 @@ function ask(title,text,fn){
 $("accept").onclick=()=>{$("confirm").close();promptAction();};
 $("cancel").onclick=()=>$("confirm").close();
 $("submit").onchange=caption;
+$("draft").onchange=caption;
+$("model").onchange=caption;
 $("target").oninput=caption;
 for(const tab of document.querySelectorAll("[data-site]")) tab.onclick=()=>{
-  drafts[site]=readPlan();
+  // 平台切换只记住搜索偏好，不跨任务恢复真实投递授权。
+  drafts[site]={...readPlan(), submit:false, draft:false};
   loadPlan(tab.dataset.site,drafts[tab.dataset.site]);
 };
 $("form").onsubmit=e=>{

@@ -54,10 +54,11 @@ class Task:
 
     def snapshot(self) -> dict:
         with self.lock:
-            scores = [value for value in self.scores.values() if value.score is not None]
+            scores = [value for value in self.scores.values() if value.scored]
             return dict(id=self.id, plan=asdict(self.plan), state=self.state, keyword=self.keyword,
                         events=list(self.events), found=len(self.found), finish_reason=self.finish_reason,
-                        approval=self.approval,
+                        approval=None if self.decided.is_set() else self.approval,
+                        preview_job_id=self.preview.job_id,
                         scored=len(scores), passed=sum(item.passed for item in scores),
                         unscored=len(self.scores) - len(scores),
                         followups=list(self.followups.values()),
@@ -72,6 +73,7 @@ class Task:
             self.approved = False
             self.approval = dict(token=uuid4().hex, job_id=job.get_platform_data("job_id"),
                                  company=job.company, title=job.title, resume=resume)
+            self.preview.bind(self.approval["job_id"], self.approval["token"])
             self.note("审阅完成，等待确认这份 LinkedIn 申请，5 分钟未确认将跳过")
         try:
             deadline = monotonic() + 300
@@ -85,6 +87,7 @@ class Task:
         finally:
             with self.lock:
                 self.approval = None
+                self.preview.bind(job.get_platform_data("job_id"))
 
     def decide(self, data: dict) -> None:
         with self.lock:
@@ -105,7 +108,9 @@ class Task:
             entry = dict(time=datetime.now().astimezone().isoformat(), task_id=self.id,
                          platform=self.plan.platform, keyword=self.keyword, job_id=key,
                          title=job.title, company=job.company, category=decision.category, reason=decision.reason,
-                         model=MODELS[self.plan.model][1] if decision.score is not None else None,
+                         model=MODELS[self.plan.model][1] if decision.scored else None,
+                         action=decision.action, evidence=decision.evidence,
+                         assessment=decision.verdict.report() if decision.verdict else None,
                          resume=decision.resume if decision.passed else None,
                          score=decision.score, threshold=decision.threshold, passed=decision.passed)
             try:
@@ -170,8 +175,10 @@ class Task:
             self.counts["scanned"] += 1
             if result in {"sent", "matched", "review"}:
                 self.counts["matched"] += 1
-            if result in {"skipped", "review"}:
+            if result in {"skipped", "review", "screen_review"}:
                 self.counts["skipped"] += 1
+            if result == "screen_review":
+                self.counts["review"] += 1
             if result in {"sent", "review"}:
                 self.counts[result] += 1
 
@@ -258,6 +265,11 @@ class Engine:
             if not task or self.closing or data.get("id") != task.id:
                 return {}
             with task.lock:
+                # 旧页面的迟到请求既不能读新图，也不能收起当前预览。
+                if (data.get("job_id", "") != task.preview.job_id
+                        or data.get("token", "") != task.preview.token
+                        or (task.preview.token and task.decided.is_set())):
+                    return {}
                 if task.state != "running" or data.get("view") is not True:
                     task.preview.clear()
                     return {}

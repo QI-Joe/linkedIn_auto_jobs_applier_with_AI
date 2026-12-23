@@ -6,8 +6,10 @@ from urllib.parse import urlsplit
 
 from lxml import html
 from selenium import webdriver
-from selenium.common.exceptions import TimeoutException
+from selenium.common.exceptions import StaleElementReferenceException, TimeoutException
+from selenium.webdriver.common.by import By
 from selenium.webdriver.remote.webdriver import WebDriver
+from selenium.webdriver.remote.webelement import WebElement
 from selenium.webdriver.support.ui import WebDriverWait
 
 from inspect_job_snapshot import parse_listing
@@ -29,7 +31,7 @@ def open_browser(*, headless: bool) -> WebDriver:
     return webdriver.Chrome(service=service, options=options)
 
 
-def inspect_page(driver: WebDriver, site: str) -> str:
+def inspect_page(driver: WebDriver, site: str, search: str = "") -> str | None:
     page = urlsplit(driver.current_url)
     host = "hk.jobsdb.com" if site == "jobsdb" else "www.linkedin.com"
     text = driver.execute_script("return document.body?.innerText.slice(0,1500) || ''")
@@ -43,6 +45,8 @@ def inspect_page(driver: WebDriver, site: str) -> str:
         raise Pause("专用浏览器登录失效或需要验证，请检查账号后再恢复")
     if (page.scheme, page.netloc) != ("https", host):
         raise Pause("已离开目标平台，请检查登录状态")
+    if search and not same_search(search, driver.current_url):
+        return None
     return text.casefold()
 
 
@@ -88,8 +92,8 @@ def listing(driver: WebDriver, task: Task, page: int) -> Listing:
     def ready(browser: WebDriver) -> Listing | None:
         nonlocal previous
         task.check()
-        text = inspect_page(browser, site)
-        if site == "linkedin" and not same_search(target, browser.current_url):
+        text = inspect_page(browser, site, target)
+        if text is None:
             previous = None
             return None
         # 旧 DOM 或加载中的空占位不能被当成末页。等待卡片身份和申请状态稳定。
@@ -109,7 +113,8 @@ def listing(driver: WebDriver, task: Task, page: int) -> Listing:
             cards = []
         if site == "linkedin" and any(j.get_platform_data("listing_layout") == "public" for j in cards):
             raise Pause("LinkedIn 返回访客页面，需要核对专用配置的登录状态")
-        identity = tuple((j.get_platform_data("job_id"), j.apply_method, j.date_posted) for j in cards)
+        identity = tuple((j.get_platform_data("job_id"), j.title, j.company, j.apply_method,
+                          j.date_posted, j.get_platform_data("card_text")) for j in cards)
         if identity != previous:
             previous = identity
             return None
@@ -121,37 +126,102 @@ def listing(driver: WebDriver, task: Task, page: int) -> Listing:
         raise Pause("无法识别稳定的职位列表，请核对登录和页面结构") from None
 
 
+def folded_description(browser: WebDriver, body: WebElement) -> bool:
+    """遇到折叠标记或隐藏正文就等待完整版本，不点击来源不明的链接。"""
+    return browser.execute_script("""
+        const body = arguments[0];
+        if (body.closest('[aria-expanded="false"]') ||
+            body.querySelector('[aria-expanded="false"], details:not([open])')) return true;
+        // CSS 折叠和隐藏段落有时没有 aria-expanded。
+        for (const item of [body, ...body.querySelectorAll('p, li, div, span, [hidden]')]) {
+            if (!item.textContent.trim()) continue;
+            const style = getComputedStyle(item);
+            if (item.hidden || style.display === 'none' || style.visibility === 'hidden') return true;
+            if (['hidden','clip'].includes(style.overflowY) && item.scrollHeight > item.clientHeight + 1)
+                return true;
+        }
+        // 展开按钮也可能紧跟在正文末尾，限定在当前正文和相邻控件。
+        const controls = body.parentElement.querySelectorAll('button, [role="button"], a, [aria-expanded]');
+        for (const control of controls) {
+            if (!control.getClientRects().length) continue;
+            const title = (control.getAttribute('aria-label') || control.innerText || '').trim();
+            if (/^(?:[.… ]*)(?:(?:see|read|show) more(?: about (?:this|the) job)?|顯示更多|显示更多|查看更多|展開|展开)$/i.test(title))
+                return true;
+        }
+        return false;
+    """, body)
+
+
+def read_detail(browser: WebDriver, card: Job, url: str) -> Job | None:
+    """只读取当前可见详情，旧卡片、加载中或跳转期间的内容都不能用于评分。"""
+    key = card.get_platform_data("job_id")
+    current = browser.current_url
+    if not browser.execute_script("""return document.readyState === 'complete' &&
+        !document.querySelector('main[aria-busy="true"], [componentkey="SearchResultsMainContent"][aria-busy="true"]')"""):
+        return None
+    if card.platform == "jobsdb":
+        if urlsplit(current).path.rstrip("/") != "/job/" + key:
+            return None
+        node = detail_panel(browser)
+        if not node:
+            return None
+        # 页面上可能保留上个职位的隐藏副本。仍保留 canonical 的 ID 交叉校验。
+        root = html.fragment_fromstring(node.get_attribute("outerHTML"), create_parent="div")
+        for link in browser.find_elements(By.CSS_SELECTOR, 'link[rel="canonical"]'):
+            root.append(html.Element("link", rel="canonical", href=link.get_attribute("href") or ""))
+        job = parse_detail(root, key)
+        if already_applied(node):
+            job.apply_method = "Applied"
+        bodies = node.find_elements(By.CSS_SELECTOR, '[data-automation="jobAdDetails"]')
+    else:
+        if not same_search(url, current):
+            return None
+        jobs = parse_listing(current, browser.page_source)
+        job = next((item for item in jobs if item.get_platform_data("job_id") == key), None)
+        bodies = browser.find_elements(By.XPATH,
+            '//h2[normalize-space(.)="About the job"]/../..//*[@data-testid="expandable-text-box"]')
+    if not job or not job.description or len(bodies) != 1 or not bodies[0].is_displayed():
+        return None
+    if (not card.title or not card.company or job.title != card.title or job.company != card.company
+            or job.get_platform_data("job_id") != key):
+        return None
+    # 取块级分隔后的文本，防止相邻段落拼成一个词。加载或折叠时不接受截断摘要。
+    body = bodies[0]
+    if body.find_elements(By.XPATH, 'ancestor-or-self::*[@aria-busy="true"] | .//*[@aria-busy="true"]'):
+        return None
+    if folded_description(browser, body):
+        return None
+    text = " ".join(body.text.split())
+    if len(text) < 30 or text.endswith(("…", "...")) or browser.current_url != current:
+        return None
+    job.description = text
+    return job
+
+
 def detail(driver: WebDriver, task: Task, page: int, card: Job) -> Job | None:
     key = card.get_platform_data("job_id")
     url = card.link if card.platform == "jobsdb" else address(task.plan, task.keyword, page, key)
     driver.get(url)
+    previous = None
+    stable = 0
 
     def ready(browser: WebDriver) -> Job | None:
+        nonlocal previous, stable
         task.check()
         inspect_page(browser, card.platform)
-        current = urlsplit(browser.current_url)
         try:
-            if card.platform == "jobsdb":
-                if current.path.rstrip("/") != "/job/" + key:
-                    return None
-                node = detail_panel(browser)
-                if not node:
-                    return None
-                job = parse_detail(html.fragment_fromstring(browser.page_source, create_parent="div"), key)
-                if already_applied(node):
-                    job.apply_method = "Applied"
-            else:
-                if not same_search(url, browser.current_url):
-                    return None
-                jobs = parse_listing(browser.current_url, browser.page_source)
-                job = next((j for j in jobs if j.get_platform_data("job_id") == key), None)
-        except ValueError:
+            job = read_detail(browser, card, url)
+        except (ValueError, StaleElementReferenceException):
+            job = None
+        if not job:
+            previous, stable = None, 0
             return None
-        if not job or not job.description or not job.company or not job.title:
-            return None
-        if (card.title and job.title != card.title) or (card.company and job.company != card.company):
-            return None
-        return job
+        # 首次出现正文时，账号的已投状态和后续段落仍可能在加载。
+        identity = (job.description, job.apply_method, job.get_platform_data("apply_url"),
+                    job.get_platform_data("detail_time"))
+        stable = stable + 1 if identity == previous else 1
+        previous = identity
+        return job if stable >= 3 else None
 
     try:
         return WebDriverWait(driver, 12).until(ready)

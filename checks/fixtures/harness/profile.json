@@ -1,0 +1,72 @@
+{
+  "prefer": [
+    "Hands-on AI, perception, robotics, ML research or technical internships",
+    "Backend, data pipelines, web systems, applied LLMs and software development in Hong Kong"
+  ],
+  "avoid": [
+    "Insurance or wealth sales, trading and investment decisions",
+    "Pure people management, sales quotas, non-technical administration"
+  ],
+  "facts": {
+    "vision": {
+      "heading": "Perception evaluation",
+      "detail": "Built a Python evaluation pipeline for perception models, separating failed detections from tracking errors. Compared model outputs on recorded sequences and documented the difficult cases so the research team could reproduce each failure.",
+      "short": "Built a Python pipeline for evaluating perception models on recorded sequences."
+    },
+    "ml": {
+      "heading": "Model experiments",
+      "detail": "Trained image classifiers in PyTorch and compared augmentation settings under the same validation split. Kept experiment configuration with the results so reviewers could reproduce the comparisons and inspect differences between classes.",
+      "short": "Trained and evaluated PyTorch image classifiers using reproducible experiments."
+    },
+    "api": {
+      "heading": "API development",
+      "detail": "Built Python APIs for a search service and defined the request format with the web team. Added validation at the service boundary and integration tests for malformed requests so clients received consistent errors during development.",
+      "short": "Built Python search APIs with request validation and integration tests."
+    },
+    "stream": {
+      "heading": "Real-time systems",
+      "detail": "Implemented a WebSocket service that relayed incoming events to browser clients. Tested reconnects with recorded messages, identified duplicate delivery after interruptions and added sequence checks before updating the user interface.",
+      "short": "Implemented a WebSocket service and checked reconnect behavior with recorded events."
+    },
+    "data": {
+      "heading": "Data engineering",
+      "detail": "Designed a SQL pipeline for product events and documented how it treated duplicate records. Built a reconciliation check against the source tables so reporting discrepancies could be traced to a specific transformation.",
+      "short": "Designed a SQL pipeline with duplicate handling and source reconciliation."
+    },
+    "retrieval": {
+      "heading": "Search quality",
+      "detail": "Developed a retrieval service for an internal support team. Collected example questions, compared ranked results against reviewed answers and used the failure cases to refine how documents were divided into searchable passages.",
+      "short": "Developed a retrieval service and compared ranked passages against reviewed answers."
+    },
+    "llm": {
+      "heading": "LLM integration",
+      "detail": "Connected a language model to a knowledge search API and required answers to cite the supplied excerpts. Added examples with conflicting sources to the evaluation set and documented when the assistant should ask for clarification.",
+      "short": "Connected an LLM to a search API and verified citations against retrieved excerpts."
+    },
+    "ops": {
+      "heading": "Service reliability",
+      "detail": "Containerized Python services with Docker and wrote health checks for the deployment workflow. Rehearsed service restarts in a staging environment and documented a recovery procedure for failures while loading application configuration.",
+      "short": "Containerized Python services with Docker and tested recovery in staging."
+    },
+    "ui": {
+      "heading": "Frontend delivery",
+      "detail": "Developed a React interface for reviewing model predictions. Worked with researchers to add filters for difficult cases and linked each prediction to its source example, making it possible to inspect errors without copying identifiers between tools.",
+      "short": "Built a React interface linking model predictions to their source examples."
+    },
+    "quality": {
+      "heading": "Test automation",
+      "detail": "Created a regression suite for backend services using recorded inputs and controlled responses. Separated network failures from validation failures and included boundary cases that had previously required manual checks before each release.",
+      "short": "Created regression tests for backend services using controlled network responses."
+    },
+    "research": {
+      "heading": "Research methods",
+      "detail": "Compared graph learning baselines for a forecasting task using identical time windows. Documented the split criteria, checked for overlap between training and evaluation periods and presented the sensitivity of results to missing observations.",
+      "short": "Compared graph learning baselines with consistent time windows and overlap checks."
+    },
+    "robot": {
+      "heading": "Robotics simulation",
+      "detail": "Integrated a simulated camera feed into a robotics prototype and logged frame timestamps alongside control messages. Reviewed recorded runs to identify delays between perception output and downstream decisions before scheduling hardware tests.",
+      "short": "Integrated simulated camera data into a robotics prototype and measured timing delays."
+    }
+  }
+}

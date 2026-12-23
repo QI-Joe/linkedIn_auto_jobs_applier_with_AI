@@ -145,6 +145,16 @@ class Question:
             return Select(self.field).first_selected_option.text.strip()
         return self.field.get_attribute("value") or ""
 
+    def matches(self, expected: Answer) -> bool:
+        """只读核验，不能重写被站点改回的答案或再次调用答题模型。"""
+        try:
+            current = self.current()
+        except NoSuchElementException:
+            return False
+        if self.kind == "checkbox":
+            return isinstance(expected, list) and set(current) == set(expected)
+        return current == expected
+
     def valid(self, answer: Answer | None) -> bool:
         if self.kind == "checkbox":
             if not isinstance(answer, list) or not answer or not all(isinstance(x, str) for x in answer):
@@ -279,7 +289,8 @@ def contact_ready(dialog: WebElement, fields: list[WebElement], types: list[str]
 
 
 def complete_step(dialog: WebElement, answers: dict[str, Answer], resume: bool,
-                  resolver: Resolver | None = None, issues: list[str] | None = None) -> bool:
+                  resolver: Resolver | None = None, issues: list[str] | None = None,
+                  expected: list[tuple[Question, Answer]] | None = None) -> bool:
     """整页识别、整页决策、最后才写入并回读，任何未知必填项都阻止 Next。"""
     errors = issues if issues is not None else []
     fields = dialog.find_elements(By.CSS_SELECTOR, 'input:not([type=hidden]):not([type=file]),select,textarea')
@@ -334,4 +345,7 @@ def complete_step(dialog: WebElement, answers: dict[str, Answer], resume: bool,
         if not verified:
             errors.append(f"{q.kind} · {q.title[:120]} · 写入后回读不一致")
             return False
+    if expected is not None:
+        # 保留已经核准的计划，不能把延迟回滚后的页面值当成新答案。
+        expected.extend(planned)
     return bool(planned)

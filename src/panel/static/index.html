@@ -10,7 +10,7 @@
 <body>
 <header><div class="bar">
   <span class="brand"><svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#106b5a"/><path d="M6 16 29 7l-8 22-5-9-10-4Z" fill="#bcf5c9"/><path d="m16 20 13-13-9 16" fill="#fff"/></svg>投递工作台</span>
-  <span id="connection">正在连接</span><button class="subtle" id="shutdown">关闭服务</button>
+  <span id="connection">正在连接</span><button class="subtle" id="shutdown" disabled>关闭服务</button>
 </div></header>
 <main>
   <div class="intro"><h1>自动投递</h1><span>香港 · 优先复用简历，按版本首次上传</span></div>
@@ -18,7 +18,7 @@
     <section class="settings card">
       <h2>任务设置</h2>
       <form id="form">
-        <fieldset id="settings">
+        <fieldset id="settings" disabled>
           <div class="tabs">
             <button type="button" data-site="jobsdb" aria-pressed="false"><i class="j">J</i>JobsDB</button>
             <button type="button" data-site="linkedin" aria-pressed="true"><i class="l">in</i>LinkedIn</button>
@@ -33,11 +33,13 @@ software engineering</textarea>
           </div>
           <label>筛选模型<select id="model"></select></label>
           <p class="hint" id="policy"></p>
+          <label class="switch" id="draftBox"><input type="checkbox" id="draft"><b>匹配后生成草稿</b><span>仅保存在本机</span></label>
+          <p class="hint" id="draftInfo" hidden>需启动 Resume Matcher。仅在正文明确要求时生成求职信，其他情况只生成 CV。不会上传或提交。</p>
           <label>浏览器模式<select id="mode">
             <option value="headed">有头 · 显示专用 Chrome，可能切换焦点</option>
             <option value="headless">无头 · 不显示浏览器窗口</option>
           </select></label>
-          <label class="switch"><input type="checkbox" id="submit"><b>真实投递</b><span>关闭时只筛选</span></label>
+          <label class="switch"><input type="checkbox" id="submit"><b>真实投递</b><span id="submitHint">关闭时只筛选</span></label>
           <button class="primary" id="start" disabled>开始筛选</button>
         </fieldset>
       </form>

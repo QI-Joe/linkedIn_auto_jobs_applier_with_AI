@@ -887,8 +887,6 @@ class JobsDBEasyApplier(BaseEasyApplier):
         expected = step(self.driver, self._application_job_id)
         if expected == "/review":
             raise ValueError("审阅页不能通过 Continue 推进")
-        WebDriverWait(self.driver, 20).until(EC.element_to_be_clickable(
-            (By.CSS_SELECTOR, "button[data-testid='continue-button']")))
         checked_continue(self.driver, self._application_job_id, expected)
 
     def _discard_application(self) -> None:

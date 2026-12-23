@@ -25,8 +25,16 @@ Do not infer a specific degree, school, graduation date or full-time status."""
 
 class Screen:
     prompt = PANEL_SCREEN
+    router = None
 
     def __init__(self, model: str) -> None:
+        if model == "harness":
+            from src.harness.router import Router
+            from src.harness.screen import Profile
+
+            self.profile = Profile.load(Path("env/harness_profile.json"))
+            self.router = Router()
+            return
         from src.live_cli import ConfigValidator
         from src.utils.simplifed_gpt import SimplifedGPT
 
@@ -39,6 +47,14 @@ class Screen:
                                    max_tokens=192, max_retries=0)
 
     def evaluate(self, job: Job) -> Decision:
+        if self.router is not None:
+            from src.harness.screen import evaluate
+
+            verdict = evaluate(job, self.profile, self.router)
+            audit = verdict.assessment
+            return Decision(None, verdict.reason, audit.role if audit else "review",
+                            audit.resume if audit else "AI", verdict.action, verdict.evidence,
+                            model_called=verdict.model_called, verdict=verdict)
         reason = local_reason(job)
         if reason:
             return Decision(None, reason, "本地规则")

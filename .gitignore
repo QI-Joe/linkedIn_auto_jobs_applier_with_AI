@@ -31,3 +31,8 @@ windows_key
 webResource/
 *.sqlite3*
 .coverage*
+.env
+secret.yaml
+secrets.yaml
+*experience*.toml
+!data_folder_example/secrets.yaml

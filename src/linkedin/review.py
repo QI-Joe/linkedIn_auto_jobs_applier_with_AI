@@ -18,7 +18,7 @@ from selenium.webdriver.support.ui import WebDriverWait
 from src.linkedin import scraper
 from src.linkedin.upload import resume_picker
 from src.linkedin.resume_cache import FreshUpload, existing_links, select_saved, upload_notice
-from src.linkedin.questions import Answer, Resolver, complete_step, question_titles
+from src.linkedin.questions import Answer, Question, Resolver, complete_step, question_titles
 from src.preparation.history import JobHistory, onsite_eligible
 from src.preparation.attachments import UploadRecord, resume_name
 from src.preparation.materials import check_resume, digest
@@ -140,6 +140,29 @@ def ready_entry(driver: WebDriver, wait: WebDriverWait) -> WebElement | None:
     return None
 
 
+def ready_forward(driver: WebDriver, dialog: WebElement, label: str, button: WebElement,
+                  key: tuple[str, ...], fields: list[WebElement]) -> WebElement | None:
+    """前进前允许一次重新定位，只接受同一页上替换的导航按钮。"""
+    if label not in {"Next", "Review"}:
+        return None
+    if action_ready(driver, button, label):
+        return button
+    # 填写答案可触发框架更新页尾。旧弹窗、题目或答题控件失效时不得沿用已核验的答案。
+    current = scraper.dialog_step(driver)
+    if not current or current[0] != dialog or current[1] != label or current[2] == button:
+        return None
+    replacement = current[2]
+    if not action_ready(driver, replacement, label):
+        return None
+    if scraper.step_key(dialog, label) != key:
+        return None
+    if dialog.find_elements(By.CSS_SELECTOR, "input,select,textarea") != fields:
+        return None
+    if scraper.needs_input(dialog):
+        return None
+    return replacement
+
+
 def _advance(driver: WebDriver, history: JobHistory, package: Package,
              allow_submit: bool, daily_limit: int, staged: Path, cache_only: bool,
              answers: dict[str, Answer], guard: Callable[[], None] | None,
@@ -190,8 +213,10 @@ def _advance(driver: WebDriver, history: JobHistory, package: Package,
         contact = bool(dialog.find_elements(By.CSS_SELECTOR, 'input[type="tel"]'))
         trace.stage = "简历页" if resume else ("联系方式页" if contact else "雇主问题页")
         trace.report(f"{trace.stage} · 已定位 {label}")
+        fields = dialog.find_elements(By.CSS_SELECTOR, "input,select,textarea")
         issues: list[str] = []
-        if not complete_step(dialog, answers, resume, resolver, issues):
+        expected: list[tuple[Question, Answer]] = []
+        if not complete_step(dialog, answers, resume, resolver, issues, expected):
             if issues:
                 return trace.stop(" / ".join(issues[:8]))
             reason = "存在未识别的简历卡片或附加字段" if resume else (
@@ -250,12 +275,19 @@ def _advance(driver: WebDriver, history: JobHistory, package: Package,
                 trace.report("已上传并核对 " + verified_name)
         if scraper.needs_input(dialog):
             return trace.stop("页面仍有未通过校验的必填项")
-        if not action_ready(driver, button, label):
+        button = ready_forward(driver, dialog, label, button, key, fields)
+        if button is None:
             return trace.stop(f"{label} 按钮被替换或尚不可点击")
         require_job(driver.current_url, job)
         if guard:
             guard()
         previous = scraper.step_key(dialog, label)
+        # 即使按钮没有重建，异步校验也可能在按钮重新启用前把 Yes 改回合法的 No。
+        if expected:
+            if previous != key or dialog.find_elements(By.CSS_SELECTOR, "input,select,textarea") != fields:
+                return trace.stop("点击前题目或控件已变化，未前进")
+            if any(not question.matches(value) for question, value in expected):
+                return trace.stop("点击前答案已变化，未前进")
         button.click()
         trace.stage += f"点击 {label} 后"
         try:

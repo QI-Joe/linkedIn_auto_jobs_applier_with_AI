@@ -94,8 +94,12 @@ def create_llm(
         body.setdefault("thinking", {"type": "disabled"})
         kwargs["extra_body"] = body
     if provider == "openrouter":
+        from src.harness.legacy_budget import protect
+
+        protect(kwargs)
         body = dict(kwargs.get("extra_body") or {})
         routing = dict(body.get("provider") or {})
+        routing["data_collection"] = "deny"
         routing["sort"] = "price"
         if resolved in ROUTER_CAPS:
             prompt, completion = ROUTER_CAPS[resolved]

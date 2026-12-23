@@ -87,17 +87,23 @@ class ProviderTests(unittest.TestCase):
             self.assertEqual(data["reasoning"], {"effort": "none"})
             self.assertNotIn("thinking", data)
             self.assertEqual(data["provider"]["sort"], "price")
+            self.assertEqual(data["provider"]["data_collection"], "deny")
             self.assertEqual(data["provider"]["max_price"], {"prompt": 0.06, "completion": 0.18, "request": 0})
             self.assertEqual(data.get("max_completion_tokens", data.get("max_tokens")), 64)
             return httpx.Response(200, json={
                 "id": "mock", "object": "chat.completion", "created": 1, "model": data["model"],
+                "usage": {"cost": 0.00001, "prompt_tokens": 12, "completion_tokens": 1, "total_tokens": 13},
                 "choices": [{"index": 0, "message": {"role": "assistant", "content": "8"},
                              "finish_reason": "stop"}]})
 
-        with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        from src.harness.router import Budget
+        with tempfile.TemporaryDirectory() as folder, httpx.Client(transport=httpx.MockTransport(handler)) as client:
+            budget = Budget(Path(folder) / "test.sqlite3")
             llm = create_llm("openrouter", api_key="sk-or-fake", http_client=client)
             self.assertEqual(llm.max_retries, 0)
-            self.assertEqual(llm.invoke("Test").content, "8")
+            with patch("src.harness.legacy_budget.Budget", return_value=budget):
+                self.assertEqual(llm.invoke("Test").content, "8")
+            self.assertEqual(budget.report()["charged_usd"], 0.00001)
         for model in ("qwen/qwen4-35b-a3b", "qwen/qwen3.7-flash"):
             llm = create_llm("openrouter", api_key="sk-or-test", model=model)
             self.assertEqual(llm.model_name, model)

@@ -3,6 +3,9 @@ import sys
 
 
 def main() -> int:
+    if sys.argv[1:2] == ["harness"]:
+        from src.harness.cli import main as harness
+        return harness(sys.argv[2:])
     if sys.argv[1:2] == ["panel"]:
         from src.panel.server import serve
         serve(sys.argv[2:])

@@ -17,6 +17,19 @@ class Preview:
         self.frame: dict[str, str] = {}
         self.timer: Timer | None = None
         self.generation = 0
+        self.job_id = ""
+        self.token = ""
+
+    def bind(self, job_id: str = "", token: str = "") -> None:
+        """在任务锁内切换岗位或审批。保留预览开关，废弃旧截图和正在传输的捕获。"""
+        with self.lock:
+            self.job_id = job_id
+            self.token = token
+            self.generation += 1
+            self.frame = {}
+            if self.timer:
+                self.timer.cancel()
+                self.timer = None
 
     def poll(self) -> dict[str, str]:
         with self.lock:
@@ -46,33 +59,43 @@ class Preview:
             if time.monotonic() >= self.until:
                 return
             generation = self.generation
+            job_id, token = self.job_id, self.token
+        image = self.read_image(driver, job_id if token else "")
+        with self.lock:
+            if generation != self.generation or time.monotonic() >= self.until:
+                return
+            self.generation += 1
+            if self.timer:
+                self.timer.cancel()
+                self.timer = None
+            if not image:
+                self.frame = {}
+                return
+            self.frame = dict(image=image, caption=caption, time=datetime.now().strftime("%H:%M:%S"),
+                              job_id=job_id, token=token)
+            self.timer = Timer(6, self.expire, args=(self.generation,))
+            self.timer.daemon = True
+            self.timer.start()
+
+    def read_image(self, driver: WebDriver, approval_job: str) -> str | None:
         # 只读专用浏览器的招聘页视口，拒绝登录、验证及跳转页面。
         try:
             url = driver.current_url
             page = urlsplit(url)
             if page.scheme != "https" or page.netloc != self.host:
-                return
+                return None
+            if approval_job and page.path.rstrip("/") != f"/jobs/view/{approval_job}":
+                return None
             job_path = page.path.startswith(("/job/", "/jobs/"))
             if self.host == "hk.jobsdb.com" and page.path.endswith("-jobs"):
                 job_path = True
             if not job_path:
-                return
+                return None
             if driver.find_elements(By.CSS_SELECTOR, 'input[type=password],iframe[src*="captcha"]'):
-                return
+                return None
             image = driver.execute_cdp_cmd("Page.captureScreenshot", {
                 "format": "jpeg", "quality": 55, "captureBeyondViewport": False
             }).get("data")
-            if not image or driver.current_url != url:
-                return
-        except WebDriverException:
-            return  # 预览失败不能影响投递，也不能触发页面重试。
-        with self.lock:
-            if generation != self.generation or time.monotonic() >= self.until:
-                return
-            self.generation += 1
-            self.frame = dict(image=image, caption=caption, time=datetime.now().strftime("%H:%M:%S"))
-            if self.timer:
-                self.timer.cancel()
-            self.timer = Timer(6, self.expire, args=(self.generation,))
-            self.timer.daemon = True
-            self.timer.start()
+            return image if driver.current_url == url else None
+        except (WebDriverException, ValueError):
+            return None  # 驱动失败或 URL 无法解析时丢弃画面，不重试投递。

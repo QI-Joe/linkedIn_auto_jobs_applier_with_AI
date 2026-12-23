@@ -1,10 +1,14 @@
 """工作台共用的筛选策略。模型给出分类与证据，代码决定门槛。"""
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 import json
 import re
 
 from src.jobsdb.fit import CANDIDATE_SKILLS, MIN_SCORE, block_reason, role_match, language_requirement
 from src.utils.job import Job
+
+if TYPE_CHECKING:
+    from src.harness.screen import Verdict
 
 
 ENGINEERING_MIN = 6
@@ -91,17 +95,33 @@ class Decision:
     reason: str
     category: str
     resume: str = "AI"
+    action: str = ""
+    evidence: tuple[str, ...] = ()
+    model_called: bool = False
+    verdict: "Verdict | None" = None
+
+    @property
+    def scored(self) -> bool:
+        return self.score is not None or self.model_called
 
     @property
     def threshold(self) -> int | None:
+        if self.action:
+            return None
         return THRESHOLDS.get(self.category)
 
     @property
     def passed(self) -> bool:
+        if self.action:
+            return self.action in ("strong", "stretch")
         return self.threshold is not None and self.score is not None and self.threshold <= self.score <= 10
 
     @property
     def label(self) -> str:
+        if self.action:
+            labels = {"strong": "优先推荐", "stretch": "可尝试", "review": "待核对", "reject": "不推荐"}
+            mode = "双轮复核" if self.model_called else "本地检查 · 未送模型"
+            return mode + " · " + labels[self.action]
         if self.score is None:
             return f"{self.category} · 未送模型"
         verdict = "排除"

@@ -1,13 +1,17 @@
 """共享的草稿操作。只填写经过明确确认且能回读的选项。"""
+from collections.abc import Callable
 from pathlib import Path
 
+from lxml import html
+from selenium.common.exceptions import StaleElementReferenceException
 from selenium.webdriver.common.by import By
 from selenium.webdriver.remote.webdriver import WebDriver
 from selenium.webdriver.remote.webelement import WebElement
 from selenium.webdriver.support.ui import Select, WebDriverWait
 
 from src.jobsdb.jobsdb_easy_applier import JobsDBEasyApplier
-from src.jobsdb.scraper import apply_link, attachments_visible, checked_continue, detail_panel, step
+from src.jobsdb.preparation import fill_questions
+from src.jobsdb.scraper import apply_link, attachments_visible, checked_continue, detail_panel, profile_visible, step
 from src.utils.job import Job
 
 
@@ -32,7 +36,7 @@ def pick_answers(questions: list[dict], answers: dict) -> list[list[str]]:
 
 
 def fill_confirmed(driver: WebDriver, job_id: str, page: str, form: WebElement,
-                   questions: list[dict], answers: dict) -> None:
+                   questions: list[dict], answers: dict) -> Callable[[], None]:
     choices = pick_answers(questions, answers)
     for q, selected in zip(questions, choices):
         if step(driver, job_id) != page:
@@ -57,6 +61,28 @@ def fill_confirmed(driver: WebDriver, job_id: str, page: str, form: WebElement,
             raise ValueError("页面未确认选项")
     print("已回读确认答案", len(questions))
 
+    def verify_answers() -> None:
+        # 等 Continue 就绪后在新表单重读，合法的默认值也可能与确认答案不同。
+        forms = [item for item in driver.find_elements(By.TAG_NAME, "form") if item.is_displayed()]
+        if len(forms) != 1:
+            raise ValueError("无法确认当前雇主表单")
+        current = forms[0]
+        latest = fill_questions(html.fromstring(current.get_attribute("outerHTML")), {})
+        if latest != questions:
+            raise ValueError("雇主题干或选项已改变，需重新核对")
+        for q, expected in zip(questions, choices):
+            fields = current.find_elements(By.NAME, q["field"])
+            if q["type"] == "select" and len(fields) == 1:
+                actual = [option.text.strip() for option in Select(fields[0]).all_selected_options]
+            else:
+                if len(fields) != len(q["options"]):
+                    raise ValueError("雇主问题控件数量已改变")
+                actual = [label for field, label in zip(fields, q["options"]) if field.is_selected()]
+            if sorted(actual) != sorted(expected):
+                raise ValueError("页面重绘后答案已改变，未继续")
+
+    return verify_answers
+
 
 def open_draft(bot: JobsDBEasyApplier, job: Job) -> None:
     driver = bot.driver
@@ -79,9 +105,8 @@ def open_draft(bot: JobsDBEasyApplier, job: Job) -> None:
 
 
 def check_profile(driver: WebDriver, job_id: str, resume: Path, letter: Path) -> None:
-    wait = WebDriverWait(driver, 40)
-    wait.until(lambda d: step(d, job_id) == "/profile" and
-               d.find_elements(By.CSS_SELECTOR, '[data-automation="add-role"]'))
+    wait = WebDriverWait(driver, 40, ignored_exceptions=(StaleElementReferenceException,))
+    wait.until(lambda d: step(d, job_id) == "/profile" and profile_visible(d))
     print("资料页已加载，不更改个人档案")
     checked_continue(driver, job_id, "/profile")
     wait.until(lambda d: step(d, job_id) == "/review" or d.find_elements(By.CSS_SELECTOR, '[role=dialog]'))

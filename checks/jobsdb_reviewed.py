@@ -79,8 +79,8 @@ def apply_one(bot: JobsDBEasyApplier, job_id: str, folder: Path, send: bool) -> 
         from src.jobsdb.scraper import checked_continue
         location = folder / job_id
         location.mkdir()
-        answer_form(driver, job_id, stage, location, 900)
-        checked_continue(driver, job_id, stage)
+        verify_answers = answer_form(driver, job_id, stage, location, 900)
+        checked_continue(driver, job_id, stage, verify_answers)
         wait.until(lambda d: step(d, job_id) == "/profile")
     check_profile(driver, job_id, resume, letter)
     if not send:

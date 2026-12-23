@@ -1,5 +1,7 @@
 # JobsDB 与 LinkedIn 申请工具 V1
 
+本地开发分支 `feat/hk-application-harness` 见[双轮筛选、材料生成和跨设备合并](markdown/2026-12-23-hk-harness.md)。在 Windows 启动 `.\Start-Panel.cmd --no-open`，访问 [工作台](http://127.0.0.1:8765/)。新模式可生成本机草稿，不上传附件或提交申请。旧版入口的条件单独列在下方。
+
 Windows 工作台请先读[可复现环境与跨设备合并说明](markdown/2026-12-23-windows-panel.md)。本分支以 `988cbf8` 为基线，使用 Python 3.10.20 x64 和 `requirements-panel-win-py310.lock`。旧版简历库的 Git 地址已指向其他项目，不能用来恢复旧版 JobsDB 命令行。
 
 从 [当前使用说明](markdown/README.md) 开始。架构与运行边界见 [设计索引](markdown/design/README.md)。

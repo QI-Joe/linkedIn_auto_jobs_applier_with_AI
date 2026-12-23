@@ -9,6 +9,8 @@ import unittest
 from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, urlsplit
 
+from selenium.common.exceptions import WebDriverException
+
 from src.panel import pipeline
 from src.panel.browser import Listing, inspect_page, last_page
 from src.panel.config import Plan
@@ -309,6 +311,47 @@ class PanelTests(unittest.TestCase):
         task.stop()
         self.assertEqual(task.preview.frame, {})
         self.assertEqual(engine.preview(view), {})
+
+    def test_preview_failure_drops_previous_frame(self) -> None:
+        task = Task(Plan.parse(PLAN), MagicMock())
+        driver = MagicMock(current_url="https://hk.jobsdb.com/job/123/apply")
+        driver.find_elements.return_value = []
+        driver.execute_cdp_cmd.side_effect = [{"data": "private"}, WebDriverException("offline")]
+        task.preview.poll()
+        task.preview.capture(driver, "材料")
+        self.assertEqual(task.preview.poll()["image"], "private")
+        task.preview.capture(driver, "审阅")
+        self.assertEqual(task.preview.poll(), {})
+
+    def test_preview_requires_this_job_and_this_approval(self) -> None:
+        engine = Engine(MagicMock())
+        task = engine.task = Task(Plan.parse(dict(PLAN, platform="linkedin", hours=1)), engine.cycle)
+        driver = MagicMock(current_url="https://www.linkedin.com/jobs/view/123/")
+        driver.find_elements.return_value = []
+        driver.execute_cdp_cmd.return_value = {"data": "private"}
+        previous = dict(id=task.id, view=True)
+
+        def review() -> None:
+            nonlocal previous
+            approval = engine.status()["approval"]
+            view = dict(id=task.id, view=True, job_id=approval["job_id"], token=approval["token"])
+            self.assertEqual(engine.preview(view), {})
+            task.preview.capture(driver, "审阅")
+            self.assertEqual(engine.preview(previous), {})
+            self.assertEqual(engine.preview(dict(view, job_id="456")), {})
+            frame = engine.preview(view)
+            self.assertEqual((frame["job_id"], frame["token"]), ("123", view["token"]))
+            driver.current_url = "https://www.linkedin.com/jobs/view/456/"
+            task.preview.capture(driver, "错误页面")
+            self.assertEqual(engine.preview(view), {})
+            driver.current_url = "https://www.linkedin.com/jobs/view/123/"
+            previous = view
+            engine.command("decide", dict(view, approve=False))
+
+        # 即使是同一岗位，重试审批也不得复用上次截图。
+        for _ in range(2):
+            self.assertFalse(task.confirm_submission(job("123"), "AI", review))
+            self.assertEqual(engine.preview(previous), {})
 
     def test_api_guards(self) -> None:
         with Server(Engine(MagicMock(side_effect=Pause("blocked"))), 0) as server:

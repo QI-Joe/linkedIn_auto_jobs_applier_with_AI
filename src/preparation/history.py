@@ -188,6 +188,23 @@ class JobHistory:
                                 WHERE platform=? AND job_id=?""", (platform, job_id)).fetchone()
         return self._read_job(*row) if row else None
 
+    def confirmed_detail(self, platform: str, job_id: str) -> Job | None:
+        # jobs 会把多次观察合并。标题更新后，旧正文不能借用新身份。
+        current = self.get(platform, job_id)
+        if not current or not onsite_eligible(current):
+            return None
+        with closing(self.connect()) as db:
+            row = db.execute("""SELECT data FROM observations
+                                WHERE platform=? AND job_id=? AND source='browser-detail'
+                                ORDER BY observed_at DESC, rowid DESC LIMIT 1""", (platform, job_id)).fetchone()
+        if not row:
+            return None
+        detail = self._read_job(row[0], None)
+        if (not onsite_eligible(detail) or detail.title != current.title or detail.company != current.company
+                or detail.description != current.description or not detail.description.strip()):
+            return None
+        return detail
+
     def jobs(self, *, since: date | None = None) -> list[Job]:
         with closing(self.connect()) as db:
             return [self._read_job(*row) for row in db.execute(
