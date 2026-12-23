@@ -54,10 +54,16 @@ class HarnessTests(unittest.TestCase):
         self.router = Mock()
         self.router.ask.return_value = reply()
 
-    def test_no_submission_mode(self) -> None:
+    def test_only_jobsdb_full_mode_can_submit_with_harness(self) -> None:
         plan = vars(task_for("jobsdb", True).plan)
+        full = dict(plan, keywords=["AI"], submit=True)
+        self.assertTrue(Plan.parse(full).draft)
         with self.assertRaises(ValueError):
-            Plan.parse(dict(plan, keywords=["AI"], submit=True))
+            Plan.parse(dict(full, platform="linkedin"))
+        with self.assertRaises(ValueError):
+            Plan.parse(dict(full, model="router", draft=False))
+        with self.assertRaises(ValueError):
+            Plan.parse(dict(full, draft=False))
         with self.assertRaises(ValueError):
             Plan.parse(dict(plan, keywords=["AI"], model="router"))
 
@@ -69,16 +75,18 @@ class HarnessTests(unittest.TestCase):
                     patch("src.harness.router.Router", return_value=self.router), \
                     patch("src.harness.workflow.ROOT", self.folder), \
                     patch("src.panel.browser.detail", return_value=job), \
-                    patch("src.harness.workflow.prepare_job") as prepare:
+                    patch("src.harness.workflow.prepare_job") as prepare, \
+                    patch("src.harness.workflow.ensure_jobsdb_draft", return_value="created") as ensure:
                 screen = Screen("harness")
                 pipeline.process(task, Mock(), self.db, screen, 1, job, datetime.now(timezone.utc))
-                prepare.assert_called_once()
-                actual, profile, verdict, router, letter = prepare.call_args.args
+                called = ensure if site == "jobsdb" else prepare
+                called.assert_called_once()
+                actual, profile, verdict, router, *letter = called.call_args.args
                 self.assertEqual(actual.description, job.description)
                 self.assertIs(profile, self.profile)
                 self.assertIs(router, self.router)
                 self.assertEqual(verdict.action, "strong")
-                self.assertEqual(letter, "text" if site == "jobsdb" else "required")
+                self.assertEqual(letter, [] if site == "jobsdb" else ["required"])
                 self.assertEqual(task.snapshot()["sent"], 0)
                 self.assertEqual(task.snapshot()["scored"], 1)
                 self.assertEqual(task.snapshot()["matched"], 1)

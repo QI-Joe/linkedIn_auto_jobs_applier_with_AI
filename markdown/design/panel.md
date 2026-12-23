@@ -1,5 +1,7 @@
 # 投递工作台
 
+> 2026-12-23 在 e59943a 后新增 [三模式任务](../2026-12-23-jobsdb-full.md)。JobsDB 的完整申请强制使用 harness、draft=true 和 submit=true。筛选与生成复用同一份决定，生成期间停止、职位变化或来源冲突均不得开表。LinkedIn 的审批行为保持不变。
+
 > 2026-12-23 变更见 [JobsDB 文本模式](../2026-12-23-jobsdb-text.md)。旧版 Word 转 PDF 和固定附件映射已退出 JobsDB 工作台申请链。
 
 [使用与验证记录](../2026-12-20-panel.md) · [返回设计索引](README.md)

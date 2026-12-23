@@ -12,8 +12,10 @@ from selenium.webdriver.remote.webelement import WebElement
 from selenium.webdriver.support.ui import WebDriverWait
 
 from src.harness.prepare import job_identity
+from src.harness.screen import Profile, Verdict, decide, excerpts
 from src.harness.workflow import destination
 from src.jobsdb.scraper import step
+from src.preparation.history import onsite_eligible
 from src.preparation.materials import digest
 from src.utils.job import Job
 
@@ -22,26 +24,62 @@ class DocumentCheck(ValueError):
     """可展示的材料问题，不包含信件原文或个人资料。"""
 
 
-def job_documents(job: Job) -> tuple[Path, str]:
+def require_identity(job: Job) -> None:
     key = job.get_platform_data("job_id", "")
     if (job.platform != "jobsdb" or not isinstance(key, str) or not key.isascii() or not key.isdecimal()
             or not job.description.strip() or not job.title.strip() or not job.company.strip()):
         raise DocumentCheck("缺少 JobsDB 职位身份或完整正文")
+
+
+def require_recommendation(job: Job, profile: Profile, verdict: Verdict) -> None:
+    """确认这是刚经过双轮核对的站内岗位，不能只看调用方传入的推荐标签。"""
+    require_identity(job)
+    if not onsite_eligible(job) or job.application_id:
+        raise DocumentCheck("未确认 JobsDB 站内申请资格或已有申请记录")
+    audit = verdict.assessment
+    if (not verdict.model_called or not audit or verdict.action not in ("strong", "stretch")
+            or not verdict.evidence or audit.eligibility != "clear" or audit.barrier is not None
+            or audit.preference != "wanted" or audit.resume == "Chinese"
+            or "粤语要求需另核对" in verdict.reason):
+        raise DocumentCheck("当前岗位缺少双轮推荐证据或资格仍待核对")
+    expected = decide(audit)
+    if expected.action != verdict.action or expected.evidence != verdict.evidence:
+        raise DocumentCheck("当前推荐与评估证据矛盾，请重新核对")
+    quotes = set(excerpts(job.description).values())
+    for duty in audit.duties:
+        valid_fact = duty.fact is None if duty.fit == "gap" else duty.fact in profile.facts
+        if not valid_fact or duty.quote not in quotes:
+            raise DocumentCheck("当前评估引用的职责或来源经历无法核实")
+
+
+def checked_file(folder: Path, name: str) -> Path:
+    path = folder / name
+    if not path.is_file() or path.is_symlink() or path.resolve().parent != folder.resolve():
+        raise DocumentCheck(f"缺少或无法核实 {name}，请先为此职位生成本机草稿")
+    return path
+
+
+def read_record(folder: Path, name: str) -> dict:
+    path = checked_file(folder, name)
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (UnicodeError, json.JSONDecodeError):
+        raise DocumentCheck(f"无法读取材料记录 {name}") from None
+    if not isinstance(record, dict):
+        raise DocumentCheck(f"无效的材料记录 {name}")
+    return record
+
+
+def job_documents(job: Job) -> tuple[Path, str]:
+    require_identity(job)
     folder = destination(job)
     if not (folder / "manifest.json").exists() and (folder / "assessment.json").is_file():
         # 双轮筛选的待核对岗位没有交付清单。提示先核对原因，避免重复生成。
         raise DocumentCheck("已有评估但没有可用的 manifest.json，请先核对 assessment.json 和生成状态")
-    for name in ("manifest.json", "screen.json", "CV.pdf", "Cover-Letter.txt"):
-        path = folder / name
-        if not path.is_file() or path.is_symlink() or path.resolve().parent != folder.resolve():
-            raise DocumentCheck(f"缺少或无法核实 {name}，请先为此职位生成本机草稿")
-    try:
-        info = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
-        screen = json.loads((folder / "screen.json").read_text(encoding="utf-8"))
-    except (UnicodeError, json.JSONDecodeError):
-        raise DocumentCheck("材料清单或复核记录无法读取") from None
-    if not isinstance(info, dict) or not isinstance(screen, dict):
-        raise DocumentCheck("无效的材料清单或复核记录")
+    info = read_record(folder, "manifest.json")
+    screen = read_record(folder, "screen.json")
+    resume = checked_file(folder, "CV.pdf")
+    text = checked_file(folder, "Cover-Letter.txt")
     if info.get("status") != "draft" or info.get("submitted") is not False or info.get("letter") != "text":
         raise DocumentCheck("未找到可用的 JobsDB 文本版草稿")
     audit = screen.get("audit")
@@ -69,10 +107,9 @@ def job_documents(job: Job) -> tuple[Path, str]:
     if not isinstance(files, dict) or any(files.get(name) != digest(folder / name)
                                           for name in ("CV.pdf", "Cover-Letter.txt")):
         raise DocumentCheck("简历或求职信与核对版本不一致")
-    resume = folder / "CV.pdf"
     try:
         pages = len(PdfReader(resume).pages)
-        letter = (folder / "Cover-Letter.txt").read_bytes().decode("utf-8")
+        letter = text.read_bytes().decode("utf-8")
     except (PyPdfError, UnicodeError):
         raise DocumentCheck("无法读取简历或纯文本求职信") from None
     if pages != 2:

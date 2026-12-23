@@ -33,11 +33,14 @@ class Plan:
             raise ValueError("请选择平台支持的时间范围")
         if not isinstance(model, str) or model not in MODELS or type(submit) is not bool:
             raise ValueError("模型或提交模式无效")
-        if model == "harness" and submit:
-            raise ValueError("双轮复核只生成建议，请关闭真实投递")
         draft = data.get("draft", False)
         if type(draft) is not bool or (draft and model != "harness"):
             raise ValueError("自动生成本机草稿需要双轮复核")
+        # 旧网页提交的是单轮配置，不能静默升级为会调用新服务的完整申请。
+        if site == "jobsdb" and submit and not draft:
+            raise ValueError("JobsDB 完整申请需要双轮复核和自动生成材料，请刷新工作台后选择完整申请")
+        if site == "linkedin" and model == "harness" and submit:
+            raise ValueError("LinkedIn 双轮复核仅支持筛选和生成草稿")
         # 不自动打开外部窗口；需要处理登录或验证时由用户显式选有头。
         headless = data.get("headless", True)
         if type(headless) is not bool:

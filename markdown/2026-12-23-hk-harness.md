@@ -1,5 +1,7 @@
 # 香港岗位工作台 · 分支使用和跨设备合并
 
+> 2026-12-23 第三次更新。下文双轮不能提交的限制只适用于旧版本及 LinkedIn。JobsDB 新版可选 [完整申请](2026-12-23-jobsdb-full.md)，配置见 [跨电脑安装](2026-12-23-matcher-setup.md)。
+
 > 2026-12-23 在 `79f8c78` 后追加 [JobsDB 缺件修复和回归说明](2026-12-23-jobsdb-text.md)。后续合并请同时保留材料生成、工作台消费、页面回读和测试。
 
 本分支 `feat/hk-application-harness` 的起点为 `origin/feat/linkedin-form-reliability` 的 `988cbf8`，先经过 Windows 环境提交 `4635ce7`，再增加本次功能。没有合入另一台电脑的未发布代码、原目录的 `resort/crawling` 或 `main`。设计与替换边界见 [岗位到草稿的调用链](design/hk-application-harness.md)。其他香港来源及对 JobOps 的取舍见[渠道调研](2026-12-23-hk-channels.md)。

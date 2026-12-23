@@ -6,25 +6,27 @@ import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import PropertyMock, patch
+from unittest.mock import Mock, PropertyMock, patch
 from urllib.parse import quote
 
 from selenium import webdriver
 from selenium.webdriver.remote.webelement import WebElement
 
-from checks.panel_smoke import (
-    LETTER, LI, LIST, MATERIALS, RESUME_ID, REVIEW, check_materials, create_sample_materials,
-    offline_service,
-)
-from src.harness.prepare import job_identity, save
-from src.preparation.materials import digest
+from checks.check_jobsdb_prepare import fake_matcher
+from checks.panel_smoke import LI, LIST, MATERIALS, RESUME_ID, REVIEW, check_materials, offline_service
+from src.harness import workflow
+from src.harness.router import Router
+from src.harness.screen import Fact, Profile
+from src.jobsdb.text_application import job_documents
 from src.panel import pipeline
 from src.panel.browser import read_detail
 from src.panel.config import Plan
+from src.panel.models import Screen
 from src.panel.runner import Task
 from src.panel.screening import Decision
 from src.preparation.attachments import UploadRecord
 from src.preparation.history import JobHistory
+from src.preparation.materials import digest
 from src.utils.job import Job
 
 STYLE = """
@@ -114,31 +116,49 @@ def delayed_page(site: str, failure: str) -> str:
     </script>"""
 
 
+def sample_profile() -> Profile:
+    return Profile(prefer=["Engineering"], avoid=[], facts={
+        "python": Fact(heading="Python applications", detail="Built Python applications.",
+                       short="Python", letter="I built Python applications."),
+        "sql": Fact(heading="SQL pipelines", detail="Maintained SQL pipelines.",
+                    short="SQL", letter="I maintained SQL pipelines."),
+    })
+
+
+def model_reply(stage: str, instruction: str, data: dict, **options: object) -> dict:
+    """只替换模型服务，保留 Screen 的真实提取、复核、引文校验和决策。"""
+    if stage in ("extract", "audit"):
+        assert " ".join(data["description"].values()) == FULL
+        return dict(role="engineering", preference="wanted", eligibility="clear", barrier=None,
+                    duties=[dict(quote="@1", fact="python", fit="direct"),
+                            dict(quote="@3", fact="sql", fit="direct")],
+                    resume="Software", reason="Python and SQL experience verified")
+    assert data["description"] == FULL
+    if stage == "requirements":
+        return dict(required_skills=["Python"], preferred_skills=[], keywords=["Python", "SQL"])
+    if stage == "select":
+        return dict(focus=["python", "sql"], keywords=["Python", "SQL"])
+    raise AssertionError(f"不应调用模型阶段 {stage}")
+
+
 def run(driver: webdriver.Chrome, output: Path, site: str, failure: str = "", headed: bool = False,
         *, first_upload: bool = False) -> None:
     output.mkdir(parents=True)
-    db = JobHistory(output / "history.sqlite3")
+    # 模拟会话独立记录提交回执，共享同一草稿和首轮模拟上传留下的版本缓存。
+    workspace = output.parent / "workspace"
+    db = JobHistory(workspace / f"{output.name}.sqlite3")
     key = "123" if site == "jobsdb" else "42"
+    router = Mock(spec=Router)
+    router.ask.side_effect = model_reply
+    matcher = fake_matcher(sample_profile())
+    draft = workspace / "data_folder/harness/jobs" / site / key
+    manifest = draft / "manifest.json"
     if site == "jobsdb":
-        resume = Path.cwd() / "document_folder" / "Resume.pdf"
-        if not first_upload:
-            cache = UploadRecord(site, resume, output / "resume_versions")
-            cache.reserve()
-            cache.confirm(RESUME_ID)
-        # 仅替换材料目录。工作台要实际读取并核验本轮合成职位的清单、PDF 和文本。
-        job = Job("Engineer", "Example", "HK", "", "Quick Apply", "jobsdb", FULL,
-                  platform_specific_data={"job_id": key})
-        (output / "CV.pdf").write_bytes(resume.read_bytes())
-        (output / "Cover-Letter.txt").write_bytes(LETTER.encode("utf-8"))
-        save(output / "screen.json", dict(action="strong", evidence=["example"],
-                                          audit=dict(preference="wanted", eligibility="clear", barrier=None)))
-        save(output / "manifest.json", dict(
-            **job_identity(job), status="draft", submitted=False, letter="text",
-            cv=dict(passed=True, pages=[{}, {}]), screen_sha256=digest(output / "screen.json"),
-            files={name: digest(output / name) for name in ("CV.pdf", "Cover-Letter.txt")},
-        ))
+        assert manifest.exists() == (not first_upload)
+        previous_digest = digest(manifest) if not first_upload else ""
     plan = Plan.parse(dict(platform=site, hours=24 if site == "linkedin" else 336,
-                           keywords=["AI engineering"], target=1, submit=site == "jobsdb", headless=not headed))
+                           keywords=["AI engineering"], target=1, model="harness", draft=site == "jobsdb",
+                           submit=site == "jobsdb", headless=not headed))
     task = Task(plan, pipeline.cycle)
     task.audit_path = output / "audit.jsonl"
     navigate = driver.get
@@ -201,12 +221,14 @@ def run(driver: webdriver.Chrome, output: Path, site: str, failure: str = "", he
         original_click(button)
         capture(name + "-after")
 
-    def score(job: Job) -> Decision:
+    evaluate = Screen.evaluate
+
+    def score(screen: Screen, job: Job) -> Decision:
         capture("scoring")
         assert (job.platform, job.get_platform_data("job_id"), job.title, job.company, job.description) == (
             site, key, "Engineer", "Example", FULL), job.description
         scored.append(job.description)
-        return Decision(9, "Full text verified", "engineering", "Software")
+        return evaluate(screen, job)
 
     def observe_detail(browser: webdriver.Chrome, card: Job, target: str) -> Job | None:
         nonlocal folded_checks
@@ -227,34 +249,52 @@ def run(driver: webdriver.Chrome, output: Path, site: str, failure: str = "", he
          patch.object(WebElement, "click", click), \
          patch.object(pipeline, "DEFAULT_HISTORY", db.path), \
          patch.object(pipeline.browser, "open_browser", return_value=nullcontext(driver)), \
-         patch("src.jobsdb.text_application.destination", return_value=output) as documents, \
-         patch("src.panel.models.Screen.__init__", return_value=None), \
-         patch("src.panel.models.Screen.evaluate", side_effect=score):
+         patch.object(workflow, "ROOT", workspace), \
+         patch.object(workflow, "Matcher", return_value=matcher), \
+         patch.object(workflow, "ensure_jobsdb_draft", wraps=workflow.ensure_jobsdb_draft) as ensure, \
+         patch.object(workflow, "prepare_job", wraps=workflow.prepare_job) as prepare, \
+         patch("src.panel.apply.job_documents", wraps=job_documents) as documents, \
+         patch("src.harness.router.Router", return_value=router), \
+         patch.object(Screen, "evaluate", score):
         pipeline.cycle(task)
         capture("final")
-        assert documents.call_count == int(site == "jobsdb")
+        assert ensure.call_count == documents.call_count == int(site == "jobsdb")
+        assert prepare.call_count == matcher.tailor.call_count == matcher.pdf.call_count == int(first_upload)
+        stages = [call.args[0] for call in router.ask.call_args_list]
+        assert stages == ["extract", "audit"] + (["requirements", "select"] if first_upload else []), stages
         assert scored == [FULL] and folded_checks == 3
         saved = db.get(site, key)
         assert saved and saved.description == FULL
         steps = []
         materials = {"uploads": 0}
         if site == "jobsdb":
+            if not first_upload:
+                # 即使缓存可用，仍须回读同一份主简历并检查其内容是否改变。
+                matcher.call.assert_called_once_with("get_resume", resume_id="master")
+            assert manifest.is_file() and (first_upload or digest(manifest) == previous_digest)
+            resume = draft / "CV.pdf"
+            letter = (draft / "Cover-Letter.txt").read_text(encoding="utf-8")
+            assert "Engineer position at Example" in letter
+            for fact in sample_profile().facts.values():
+                assert fact.letter in letter
             steps, redraws, rendered = driver.execute_script("return [steps,redraws,profileRendered]")
             expected = ["apply", "apply/role-requirements"]
             expected_review = ""
             if failure in ("", "truncated"):
                 expected += ["apply/profile", "apply/review"]
-                expected_review = LETTER
+                expected_review = letter
                 assert rendered and redraws == 1
                 if failure == "truncated":
-                    expected_review = LETTER.removesuffix("Demo Applicant")
-                    assert expected_review != LETTER
+                    expected_review = letter.removesuffix("Test Applicant")
+                    assert expected_review != letter
                 else:
                     expected.append("apply/success")
             if failure == "rollback":
                 assert redraws == 1 and driver.execute_script("return answer.value") == "no"
-            materials = check_materials(driver, expected_review, int(first_upload))
-            assert UploadRecord(site, resume, output / "resume_versions").identifier() == RESUME_ID
+            # 共用浏览器断言，以本轮实际生成的纯文本作为完整回读基准。
+            with patch("checks.panel_smoke.LETTER", letter):
+                materials = check_materials(driver, expected_review, int(first_upload))
+            assert UploadRecord(site, resume, workspace / "resume_versions").identifier() == RESUME_ID
             assert steps == expected, (steps, expected)
             assert sum(name.endswith("-submit-before.png") for name in shots) == int(not failure)
             assert task.counts["sent"] == int(not failure), task.snapshot()
@@ -268,8 +308,10 @@ def run(driver: webdriver.Chrome, output: Path, site: str, failure: str = "", he
             capture("wrong-job-blocked")
         report = dict(site=site, id=key, title=saved.title, company=saved.company, description=saved.description,
                       scored=len(scored), collapsed_blocked=folded_checks, steps=steps, headed=headed,
-                      counts=task.counts, screenshots=shots, **materials)
+                      counts=task.counts, screenshots=shots, model_stages=stages, **materials)
         if site == "jobsdb":
+            report.update(draft="created" if prepare.called else "reused", cv_sha256=digest(resume),
+                          manifest_sha256=digest(manifest))
             report.update(redraws=redraws, profile_rendered=rendered, failure=failure)
         (output / "result.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
         print(output.name, steps, task.counts, flush=True)
@@ -291,7 +333,10 @@ def main() -> None:
     with TemporaryDirectory(dir="log") as folder, webdriver.Chrome(
             service=offline_service(), options=options) as driver:
         root = Path(folder).resolve()
-        create_sample_materials(root)
+        (root / "env").mkdir()
+        (root / "env/harness_profile.json").write_text(sample_profile().model_dump_json(), encoding="utf-8")
+        (output / "workspace/env").mkdir(parents=True)
+        (output / "workspace/env/matcher_id.txt").write_text("master", encoding="utf-8")
         (root / "env/panel_answers.json").write_text('{"Available for interview?":"Yes"}', encoding="utf-8")
         previous = Path.cwd()
         try:
@@ -299,7 +344,7 @@ def main() -> None:
             for trial in (1, 2):
                 for site in ("jobsdb", "linkedin"):
                     run(driver, output / f"{site}-{trial}", site, headed=args.headed,
-                        first_upload=site == "jobsdb" and trial == 2)
+                        first_upload=site == "jobsdb" and trial == 1)
             for failure in ("invalid", "rollback", "truncated"):
                 run(driver, output / f"jobsdb-{failure}", "jobsdb", failure=failure, headed=args.headed)
         finally:

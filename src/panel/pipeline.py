@@ -1,7 +1,9 @@
 """一轮按关键词顺序检索，达标即停。分页和关键词之间共享职位去重。"""
 from datetime import datetime, timezone
 from itertools import count
+from subprocess import TimeoutExpired
 
+from requests import RequestException
 from selenium.common.exceptions import TimeoutException
 from selenium.webdriver.remote.webdriver import WebDriver
 
@@ -20,6 +22,39 @@ def check_budget(task: Task, db: JobHistory) -> None:
     task.check()
     if task.plan.submit and not db.remaining(task.plan.platform, DAILY_LIMIT):
         raise QuotaReached()
+
+
+def prepare_materials(task: Task, screen: Screen, job: Job, decision: Decision) -> None:
+    """两种材料模式共用本轮复核结果，只有返回成功后才能进入申请表。"""
+    from src.harness.workflow import destination, ensure_jobsdb_draft, letter_requirement, prepare_job
+    from src.jobsdb.text_application import DocumentCheck
+
+    key = job.get_platform_data("job_id")
+    if task.plan.model != "harness" or not decision.verdict:
+        raise Pause(f"{key} 缺少本轮双轮复核记录，未准备材料")
+    folder = destination(job)
+    task.note(f"{key} · 正在核对本机草稿，缺少时自动生成")
+    try:
+        if job.platform == "jobsdb":
+            outcome = ensure_jobsdb_draft(job, screen.profile, decision.verdict, screen.router)
+            if outcome not in ("created", "reused"):
+                raise Pause(f"{key} 未确认岗位材料，停止进入申请表")
+            action = "已生成" if outcome == "created" else "已核验并复用"
+            task.attachment(job, decision.resume, f"{action}两页 CV 和纯文本求职信 · {folder}")
+            return
+        if (folder / "matcher.json").exists():
+            raise DocumentCheck("本机已有草稿或写入待核对，请核对职位版本和材料")
+        letter = letter_requirement(job.description)
+        prepare_job(job, screen.profile, decision.verdict, screen.router, letter)
+        note = "含 PDF 求职信" if letter == "required" else "未确认求职信要求，仅 CV"
+        task.note(f"{key} · 草稿保存在 {folder}（{note}），未上传", "ok")
+    except DocumentCheck:
+        # 当前职位的材料冲突交给上层记录，其他职位可以继续。
+        raise
+    except (OSError, RuntimeError, ValueError, RequestException, TimeoutExpired) as exc:
+        # 服务调用可能带有个人信息。仅展示阶段及异常类型，不转发原始响应。
+        raise Pause(f"{key} 材料生成停止（{type(exc).__name__}），请核对 Resume Matcher、"
+                    f"OpenRouter 预算及 {folder} 中的生成状态。未进入申请表") from None
 
 
 def process(task: Task, driver: WebDriver, db: JobHistory, screen: Screen,
@@ -103,25 +138,21 @@ def process(task: Task, driver: WebDriver, db: JobHistory, screen: Screen,
             task.follow_up(job, decision.reason)
         task.record(key, "screen_review" if decision.action == "review" else "skipped")
         return
+    from src.jobsdb.text_application import DocumentCheck
+    if plan.platform == "jobsdb" and plan.submit and not plan.draft:
+        raise Pause("JobsDB 完整申请必须启用自动生成材料")
+    if plan.draft:
+        try:
+            prepare_materials(task, screen, job, decision)
+        except DocumentCheck as exc:
+            task.follow_up(job, str(exc))
+            # 草稿目标只计算实际可用的材料。首个冲突不能让目标 1 提前结束。
+            task.record(key, "screen_review" if plan.platform == "jobsdb" else "review")
+            task.note(f"材料待核对 · {key} {job.title} · {exc}", "warn")
+            return
+        # 模型、排版可能耗时。停止指令和配额变化必须在打开申请表前生效。
+        check_budget(task, db)
     if not plan.submit:
-        if plan.draft:
-            from src.harness.workflow import destination, letter_requirement, prepare_job
-
-            folder = destination(job)
-            if not decision.verdict:
-                raise Pause("缺少双轮筛选记录，无法生成材料")
-            if (folder / "matcher.json").exists():
-                task.follow_up(job, "本机已有草稿或写入待核对，请核对职位版本和材料")
-                task.record(key, "review")
-                return
-            letter = "text" if job.platform == "jobsdb" else letter_requirement(job.description)
-            task.note(f"{key} · 正在用 Resume Matcher 生成本地草稿")
-            try:
-                prepare_job(job, screen.profile, decision.verdict, screen.router, letter)
-            except (ValueError, RuntimeError, OSError) as exc:
-                raise Pause(f"{key} 材料生成停止（{type(exc).__name__}），请核对本机服务和 {folder}") from None
-            note = {"text": "含纯文本求职信", "required": "含 PDF 求职信"}.get(letter, "未确认求职信要求，仅 CV")
-            task.note(f"{key} · 草稿保存在 {folder}（{note}），未上传", "ok")
         task.record(key, "matched")
         return
 
@@ -131,7 +162,6 @@ def process(task: Task, driver: WebDriver, db: JobHistory, screen: Screen,
             raise ValueError("已超出发布时间范围")
 
     from src.panel.apply import Review, send
-    from src.jobsdb.text_application import DocumentCheck
     from src.panel.documents import LetterCheckError
     try:
         result = send(driver, db, job, guard, task, decision.resume)

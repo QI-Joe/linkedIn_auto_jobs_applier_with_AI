@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from selenium.common.exceptions import WebDriverException
 
+from src.harness.screen import Verdict
 from src.panel import pipeline
 from src.panel.browser import Listing, inspect_page, last_page
 from src.panel.config import Plan
@@ -23,7 +24,8 @@ from src.utils.job import Job
 from src.utils.utils import chromeBrowserOptions
 
 PLAN = dict(platform="jobsdb", keywords=["AI engineering", "software engineering"], hours=336,
-            target=2, submit=True)
+            target=2, submit=False)
+FULL_PLAN = dict(PLAN, model="harness", draft=True, submit=True)
 
 
 def job(key: str) -> Job:
@@ -34,7 +36,7 @@ def job(key: str) -> Job:
 
 def passing_screen() -> MagicMock:
     screen = MagicMock()
-    screen.evaluate.return_value = Decision(9, "技能匹配", "engineering")
+    screen.evaluate.return_value = Decision(9, "技能匹配", "engineering", verdict=Verdict("strong", "合成记录"))
     return screen
 
 
@@ -122,11 +124,13 @@ class PanelTests(unittest.TestCase):
                 patch.object(pipeline, "Screen", return_value=passing_screen()), patch.object(pipeline.browser, "open_browser") as launch, \
                 patch.object(pipeline.browser, "listing") as listing, \
                 patch.object(pipeline.browser, "detail", side_effect=lambda d, t, p, card: card), \
+                patch("src.harness.workflow.ensure_jobsdb_draft", return_value="created") as prepare, \
                 patch("src.panel.apply.send") as send:
             listing.side_effect = [Listing([job("1")]), Listing([]), Listing([job("1"), job("2"), job("3")])]
             send.return_value = "SUCCESS"
-            task = Task(Plan.parse(PLAN), pipeline.cycle)
+            task = Task(Plan.parse(FULL_PLAN), pipeline.cycle)
             pipeline.cycle(task)
+            self.assertEqual(prepare.call_count, 2)
             launch.assert_called_once_with(headless=True)
             self.assertTrue(task.complete())
             self.assertEqual(task.keyword, "software engineering")
@@ -174,7 +178,7 @@ class PanelTests(unittest.TestCase):
             db = JobHistory(Path(tmp) / "test.db")
             db.save([job("1")], "browser-detail")
             self.assertTrue(db.reserve("jobsdb", "1", 50))
-            task = Task(Plan.parse(PLAN), pipeline.cycle)
+            task = Task(Plan.parse(FULL_PLAN), pipeline.cycle)
             pipeline.process(task, MagicMock(), db, passing_screen(), 1, job("1"), datetime.now(timezone.utc))
             detail.assert_not_called()
             self.assertEqual(task.counts["sent"], 0)
@@ -185,6 +189,7 @@ class PanelTests(unittest.TestCase):
                 patch.object(pipeline.browser, "listing", side_effect=pages) as listing, \
                 patch.object(pipeline.browser, "inspect_page"), \
                 patch.object(pipeline.browser, "detail", side_effect=lambda d, t, p, card: card), \
+                patch("src.harness.workflow.ensure_jobsdb_draft", return_value="reused"), \
                 patch("src.panel.apply.send", side_effect=outcomes) as send:
             engine = Engine(pipeline.cycle)
             engine.command("start", plan)
@@ -215,7 +220,8 @@ class PanelTests(unittest.TestCase):
                 # 首词全不可投，第二词首页重复，后面还有三个新岗位。
                 pages = [Listing(cards[:15]), Listing(cards[:15]), Listing(cards[:8]),
                          Listing(cards[14:], last=True)]
-                plan = dict(PLAN, platform=site, hours=1 if site == "linkedin" else 336, target=20)
+                base = FULL_PLAN if site == "jobsdb" else dict(PLAN, submit=True)
+                plan = dict(base, platform=site, hours=1 if site == "linkedin" else 336, target=20)
                 result = self.run_pages(plan, pages, ["SUCCESS", "QUESTIONS", "SUCCESS"])
                 self.assertEqual(result["finish_reason"], "exhausted")
                 self.assertEqual((result["found"], result["scanned"]), (18, 18))
@@ -239,7 +245,7 @@ class PanelTests(unittest.TestCase):
         self.assertEqual((state["finish_reason"], state["skipped"]), ("exhausted", 2))
 
     def test_target_does_not_skip_unvisited_cards(self) -> None:
-        state = self.run_pages(dict(PLAN, target=1), [Listing([job("1"), job("2")])], ["SUCCESS"])
+        state = self.run_pages(dict(FULL_PLAN, target=1), [Listing([job("1"), job("2")])], ["SUCCESS"])
         self.assertEqual((state["finish_reason"], state["scanned"], state["found"]), ("target", 1, 2))
         self.assertEqual(state["skipped"], 0)
 
@@ -252,7 +258,7 @@ class PanelTests(unittest.TestCase):
     def test_quota_finishes_without_opening_browser(self) -> None:
         with patch.object(pipeline, "JobHistory") as db, patch.object(pipeline.browser, "open_browser") as launch:
             db.return_value.remaining.return_value = 0
-            task = Task(Plan.parse(PLAN), pipeline.cycle)
+            task = Task(Plan.parse(FULL_PLAN), pipeline.cycle)
             task.run()
             self.assertEqual((task.state, task.finish_reason), ("done", "quota"))
             launch.assert_not_called()

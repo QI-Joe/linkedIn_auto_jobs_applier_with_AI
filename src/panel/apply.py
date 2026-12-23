@@ -20,13 +20,14 @@ from src.jobsdb.scraper import checked_continue, step
 from src.jobsdb.text_application import DocumentCheck, job_documents, require_letter, review_matches, write_letter
 from src.linkedin.questions import load_answers
 from src.linkedin.review import Package, ReviewTrace, review
+from src.panel import browser
 from src.panel.config import DAILY_LIMIT
 from src.panel.documents import resume_source
 from src.panel.answers import supported_answer
 from src.panel.profile_answers import load_profile, profile_answer
 from src.panel.linkedin_answers import LinkedInAnswers
 from src.panel.runner import Pause, Task
-from src.preparation.history import JobHistory
+from src.preparation.history import JobHistory, onsite_eligible
 from src.preparation.materials import digest
 from src.utils.job import Job
 from src.utils.ui_ready import action_ready
@@ -57,6 +58,15 @@ def jobsdb(driver: WebDriver, db: JobHistory, job: Job, guard: Callable[[], None
     if choice == "Chinese":
         return Review("岗位要求中文材料，当前仅支持英文定制草稿")
     source, letter = job_documents(job)
+    # 生成期间站点可能更新了描述、切换职位或标为已投。只重读当前页，不刷新或点击。
+    guard()
+    browser.inspect_page(driver, "jobsdb")
+    current = browser.read_detail(driver, job, job.link)
+    if not current or not onsite_eligible(current) or current.description != job.description:
+        return Review("生成材料后职位原文或申请状态发生变化，未打开申请表")
+    prior = db.get("jobsdb", key)
+    if prior and prior.apply_method in ("Applied", "UnknownSubmission"):
+        return Review("生成期间出现提交记录，请核对回执")
     version = digest(source)
     letter_version = sha256(letter.encode("utf-8")).hexdigest()
     task.attachment(job, choice, f"已核对 CV.pdf SHA256={version} · Cover-Letter.txt SHA256={letter_version}")

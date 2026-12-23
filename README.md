@@ -1,5 +1,7 @@
 # JobsDB 与 LinkedIn 申请工具 V1
 
+**2026-12-23 最新工作台** · [JobsDB 三模式与完整申请验收](markdown/2026-12-23-jobsdb-full.md) · [用 Python 理解 Harness](markdown/2026-12-23-harness-guide.md) · [新电脑安装与 Resume Matcher 接入](markdown/2026-12-23-matcher-setup.md)。完整模式在同一轮双轮复核后准备并核实材料，旧版先生成再启动申请的说明已更新。真实站点提交尚未验证。
+
 **2026-12-23 · [JobsDB 缺文件修复与文本框验收](markdown/2026-12-23-jobsdb-text.md)**。工作台改用每个职位单独生成的两页 CV 和纯文本求职信。已用本地模拟验证，尚无新版真实提交回执。请先核对[平台使用限制](https://hk.jobsdb.com/terms)。
 
 本地开发分支 `feat/hk-application-harness` 见[双轮筛选、材料生成和跨设备合并](markdown/2026-12-23-hk-harness.md)。在 Windows 启动 `.\Start-Panel.cmd --no-open`，访问 [工作台](http://127.0.0.1:8765/)。新模式可生成本机草稿，不上传附件或提交申请。旧版入口的条件单独列在下方。

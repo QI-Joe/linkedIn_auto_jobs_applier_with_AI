@@ -36,12 +36,25 @@ label span{float:right}
 input,textarea,select{display:block;font-weight:400;margin:8px 0 12px;border:1px solid #d5dedb;border-radius:9px;width:100%;padding:10px 12px;background:#fff}
 textarea{resize:vertical;line-height:1.7}
 #tip:not(:empty){margin:-4px 0 12px}
+#jobsdbModes{margin-bottom:15px}
+#jobsdbModes legend{font-weight:600;padding:0}
+.choices{display:grid;grid-template-columns:1fr 1.4fr 1.2fr;gap:6px;margin-top:8px}
+.choices label{display:flex;align-items:center;justify-content:center;gap:6px;cursor:pointer;margin:0;padding:10px 3px;border:1px solid var(--line);border-radius:9px;font-size:13px}
+.choices input{width:14px;height:14px;margin:0;accent-color:var(--green);flex:none}
+.choices label:has(:checked){color:var(--green);background:#effaf5;border-color:#28917c}
+.choices label:has(#jobsdbFull:checked){background:#fff6e9;color:#87440a;border-color:#be762d}
+#jobsdbInfo{margin-top:8px}
+#jobsdbModes:has(#jobsdbFull:checked) #jobsdbInfo{color:#87440a}
+#settings:has(#jobsdbModes:not([hidden]) #jobsdbFull:checked) #start{background:#944509}
+#settings:disabled .choices label{cursor:default}
+@media(max-width:395px){.choices{grid-template-columns:1fr}.choices label{justify-content:start;padding:7px 10px}}
 .switch{gap:10px;margin:20px 0}
 .switch[hidden]{display:none}
 .switch input{margin:0;width:18px;height:18px;accent-color:var(--green)}
 .switch span{margin-left:auto}
 .primary{color:white;background:var(--green);border:0;padding:13px 20px}
 #start{width:100%;font-size:16px}
+#submitBox[hidden]+#start{margin-top:8px}
 .hint{margin-top:14px;font-size:12px}
 #policy{margin:0 0 14px;overflow-wrap:anywhere}
 .switch:has(input:disabled){color:var(--muted)}

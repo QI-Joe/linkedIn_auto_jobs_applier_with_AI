@@ -10,9 +10,13 @@ const drafts = {
 };
 function duration(n) {return n===1 ? "近 1 小时" : "近 "+ n/24 +" 天";}
 function readPlan() {
+  // JobsDB 的三种模式只映射到现有参数，不复用 LinkedIn 的提交授权。
+  const jobsdb=site==="jobsdb";
+  const submit=jobsdb ? $("jobsdbFull").checked : $("submit").checked;
+  const draft=jobsdb ? submit || $("jobsdbDraft").checked : $("draft").checked;
   return {platform:site, keywords:$("keywords").value.split("\n").map(w=>w.trim()).filter(Boolean),
-          hours:Number($("hours").value), model:$("model").value, target:Number($("target").value),
-          headless:$("mode").value==="headless", submit:$("submit").checked, draft:$("draft").checked};
+          hours:Number($("hours").value), model:jobsdb && draft ? "harness" : $("model").value,
+          target:Number($("target").value), headless:$("mode").value==="headless", submit, draft};
 }
 function loadPlan(platform, plan) {
   site = platform;
@@ -24,16 +28,32 @@ function loadPlan(platform, plan) {
   $("mode").value=plan.headless?"headless":"headed";
   $("submit").checked = !!plan.submit;
   $("draft").checked = !!plan.draft;
+  $("jobsdbModes").hidden=site!=="jobsdb";
+  if(site==="jobsdb") $(plan.submit ? "jobsdbFull" : plan.draft ? "jobsdbDraft" : "jobsdbScreen").checked=true;
   caption();
 }
 function caption(){
+  const jobsdb=site==="jobsdb";
+  const generate=jobsdb && !$("jobsdbScreen").checked;
+  $("model").disabled=generate;
+  if(generate) $("model").value="harness";
   const multi = $("model").value === "harness";
-  if(!multi) $("draft").checked=false;
-  $("draftBox").hidden=!multi;
-  $("draft").disabled=!multi;
-  $("draftInfo").hidden=!$("draft").checked;
-  if(multi) $("submit").checked=false;
-  $("submit").disabled=multi;
+  $("draftBox").hidden=jobsdb || !multi;
+  $("draft").disabled=jobsdb || !multi;
+  $("submitBox").hidden=jobsdb;
+  $("submit").disabled=jobsdb || multi;
+  if(jobsdb){
+    $("draft").checked=generate;
+    $("submit").checked=$("jobsdbFull").checked;
+    $("jobsdbInfo").textContent=$("submit").checked
+      ? "双轮复核后生成定制 CV 和纯文本求职信。核验通过后自动提交，不逐份询问。请先确认已获 JobsDB 平台授权。"
+      : generate ? "双轮复核后生成定制 CV 和纯文本求职信。仅保存在本机，不上传、不提交。"
+                 : "仅评估岗位匹配度，可选单轮模型或双轮复核。不生成材料、不提交。";
+  }else{
+    if(!multi) $("draft").checked=false;
+    if(multi) $("submit").checked=false;
+  }
+  $("draftInfo").hidden=jobsdb || !$("draft").checked;
   $("submitHint").textContent=multi ? "双轮复核不提交" : "关闭时只筛选";
   if(config?.thresholds){
     const limits=config.thresholds;
@@ -41,20 +61,24 @@ function caption(){
       ? "双轮复核会将岗位和 env/harness_profile.json 中的技术摘要发给 OpenRouter。请先脱敏，累计上限 5 美元。"
       : "工程 / AI ≥ "+limits.engineering+" 分，其他 ≥ "+limits.other+" 分。忽略年龄和工龄，排除金融业务及其他硬条件不符的岗位。";
   }
-  if (site==="jobsdb" && config?.thresholds) {
-    $("policy").textContent+=" 请先核对平台使用权限。JobsDB 投递前需用双轮复核生成匹配当前职位的 CV 和纯文本求职信，缺件将转待核对。";
-  }
-  $("start").textContent = $("submit").checked ? "启动真实投递" : $("draft").checked ? "开始筛选并生成草稿" : "开始筛选";
+  if(jobsdb && config?.thresholds) $("policy").textContent+=generate
+    ? " 请先启动 Resume Matcher，并确认 JobsDB 允许本次自动操作。"
+    : " 请先确认 JobsDB 允许本次自动检索。";
+  $("start").textContent = $("submit").checked ? (jobsdb ? "完整申请 · 真实投递" : "启动真实投递")
+    : $("draft").checked ? "开始筛选并生成草稿" : "开始筛选";
   if(!last.state || last.state==="idle"){
     $("goal").textContent = "/ "+$("target").value;
-    $("unit").textContent = $("submit").checked ? "已提交" : "已匹配";
+    $("unit").textContent = $("submit").checked ? "已提交" : generate ? "材料就绪" : "已匹配";
   }
 }
 function render(s) {
   const active = ["running","paused","stopping"].includes(s.state);
   const plan = s.plan;
   if(active && s.id!==last.id) loadPlan(plan.platform, plan);
-  if(!active && plan && (last.id!==s.id || last.state!==s.state)) $("submit").checked=false;
+  if(!active && plan && (last.id!==s.id || last.state!==s.state)){
+    $("submit").checked=false;
+    if(site==="jobsdb") $("jobsdbScreen").checked=true;
+  }
   document.body.classList.toggle("active",active);
   $("settings").disabled = active;
   $("start").disabled = active;
@@ -92,7 +116,7 @@ function render(s) {
     $("audit").textContent = "本轮筛选记录 · "+s.audit_file;
     const count = plan.submit?s.sent:s.matched;
     $("number").textContent = count;
-    $("unit").textContent = plan.submit?"已提交":"已匹配";
+    $("unit").textContent = plan.submit?"已提交":plan.platform==="jobsdb" && plan.draft?"材料就绪":"已匹配";
     $("goal").textContent = "/ "+plan.target;
     $("arc").setAttribute("stroke-dasharray",100*count/plan.target+" 100");
     for(const key of ["found","scanned","matched","skipped","review"]) $(key).textContent = s[key];
@@ -221,9 +245,10 @@ async function sync(action="status", data) {
   }
 }
 sync.version=0;
-function ask(title,text,fn){
+function ask(title,text,fn,accept="确认"){
   $("question").textContent=title;
   $("explain").textContent=text;
+  $("accept").textContent=accept;
   promptAction=fn;
   $("confirm").showModal();
 }
@@ -231,6 +256,7 @@ $("accept").onclick=()=>{$("confirm").close();promptAction();};
 $("cancel").onclick=()=>$("confirm").close();
 $("submit").onchange=caption;
 $("draft").onchange=caption;
+$("jobsdbModes").onchange=caption;
 $("model").onchange=caption;
 $("target").oninput=caption;
 for(const tab of document.querySelectorAll("[data-site]")) tab.onclick=()=>{
@@ -243,9 +269,16 @@ $("form").onsubmit=e=>{
   const plan=readPlan();
   const start=()=>sync("start",plan);
   if(!plan.submit) return start();
-  ask("确认启动真实投递？",names[site]+(plan.headless?" · 无头":" · 有头")+" · "+duration(plan.hours)+" · 最多 "+plan.target+" 份\n"+
-    plan.keywords.join(" → ")+"\n\n首次使用的简历版本可能上传为 Resume.pdf。"+
-    (site==="linkedin"?"每份申请在审阅页等待你确认。":"JobsDB 只使用与职位原文一致的定制简历和纯文本求职信，符合条件时会提交。请先确认平台允许本次操作。")+"关闭网页后任务仍在后台运行。",start);
+  const scope=names[site]+(plan.headless?" · 无头":" · 有头")+" · "+duration(plan.hours)+" · 最多 "+plan.target+" 份\n"+
+    plan.keywords.join(" → ");
+  if(site==="jobsdb"){
+    ask("确认启动 JobsDB 完整申请？",scope+
+        "\n\n双轮复核后，为匹配的职位生成定制 CV 和纯文本求职信。首次使用的简历版本可能上传为 Resume.pdf。"+
+        "\n\n核验通过后将自动向雇主提交，不逐份询问。关闭网页后任务仍会运行。"+
+        "\n\n请确认已获 JobsDB 平台授权，允许本次自动检索与真实投递。",start,"已获授权，确认投递");
+    return;
+  }
+  ask("确认启动真实投递？",scope+"\n\n首次使用的简历版本可能上传为 Resume.pdf。每份申请在审阅页等待你确认。关闭网页后任务仍在后台运行。",start);
 };
 $("stop").onclick=()=>sync("stop",{id:last.id});
 $("resume").onclick=()=>sync("resume",{id:last.id});

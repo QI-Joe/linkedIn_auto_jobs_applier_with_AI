@@ -91,7 +91,7 @@ class ScreeningTests(unittest.TestCase):
                     patch.object(pipeline.browser, "detail", side_effect=lambda d, t, p, card: card), \
                     patch("src.panel.apply.send", return_value="SUCCESS") as send:
                 db = JobHistory(Path(tmp) / "test.db")
-                task = Task(Plan.parse(dict(PLAN, platform=site, hours=168)), pipeline.cycle)
+                task = Task(Plan.parse(dict(PLAN, platform=site, hours=168, submit=site == "linkedin")), pipeline.cycle)
                 task.audit_path = Path(tmp) / "screening" / "audit.jsonl"
                 screen = Screen.__new__(Screen)
                 screen.client = MagicMock()
@@ -109,7 +109,7 @@ class ScreeningTests(unittest.TestCase):
                     screen.client.llm.invoke.return_value.content = json.dumps(response)
                     pipeline.process(task, MagicMock(), db, screen, 1, card, datetime.now(timezone.utc))
                 self.assertEqual(screen.client.llm.invoke.call_count, 2)
-                send.assert_called_once()
+                self.assertEqual(send.call_count, int(site == "linkedin"))
                 rows = [json.loads(line) for line in task.audit_path.read_text(encoding="utf-8").splitlines()]
                 self.assertEqual([row["score"] for row in rows], [None, None, 5, 6])
                 self.assertEqual([row["passed"] for row in rows], [False, False, False, True])
@@ -117,8 +117,9 @@ class ScreeningTests(unittest.TestCase):
                 self.assertNotIn("description", rows[-1])
                 self.assertIn("未确认", rows[0]["reason"])
                 self.assertIn("金融", rows[1]["reason"])
-                self.assertIn("6/10", task.events[1]["text"])
-                self.assertIn("Python 可迁移", task.events[1]["text"])
+                score_event = task.events[int(site == "linkedin")]["text"]
+                self.assertIn("6/10", score_event)
+                self.assertIn("Python 可迁移", score_event)
                 task.explain(card, Decision(6, "再次评估", "engineering"))
                 state = task.snapshot()
                 self.assertEqual((state["unscored"], state["scored"], state["passed"]), (2, 2, 1))

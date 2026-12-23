@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, patch
 
 from lxml import html
 
-from checks.check_panel import PLAN, job, passing_screen
+from checks.check_panel import FULL_PLAN, job, passing_screen
 from src.jobsdb.preparation import parse_detail
 from src.panel import pipeline
 from src.panel.apply import missing_questions, Review
@@ -92,8 +92,9 @@ class PanelFollowupTests(TestCase):
 
     def test_followup_does_not_submit_or_follow_untrusted_urls(self) -> None:
         with TemporaryDirectory() as tmp, patch.object(pipeline.browser, "detail") as detail, \
+                patch("src.harness.workflow.ensure_jobsdb_draft", return_value="reused"), \
                 patch.object(pipeline.browser, "inspect_page"), patch("src.panel.apply.send") as send:
-            task = Task(Plan.parse(PLAN), pipeline.cycle)
+            task = Task(Plan.parse(FULL_PLAN), pipeline.cycle)
             task.audit_path = Path(tmp) / "audit.jsonl"
             history = JobHistory(Path(tmp) / "db")
             detail.side_effect = lambda d, t, p, card: card

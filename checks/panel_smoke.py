@@ -5,7 +5,7 @@ from pathlib import Path
 from shutil import copyfile, which
 from threading import Thread
 from tempfile import TemporaryDirectory
-from unittest.mock import PropertyMock, patch
+from unittest.mock import Mock, PropertyMock, patch
 from urllib.parse import quote
 
 from reportlab.pdfgen.canvas import Canvas
@@ -13,9 +13,10 @@ from selenium import webdriver
 from selenium.webdriver.chrome.service import Service
 from selenium.webdriver.remote.webdriver import WebDriver
 from selenium.webdriver.common.by import By
-from selenium.webdriver.support.ui import WebDriverWait
+from selenium.webdriver.support.ui import Select, WebDriverWait
 
 from checks.browser_smoke import LINKEDIN_SAVED
+from src.harness.screen import Assessment, Fact, Finding, Profile, Verdict
 from src.panel import pipeline
 from src.panel.config import Plan
 from src.panel.screening import Decision
@@ -204,16 +205,32 @@ def verify(driver: WebDriver, temp: Path, platform: str) -> None:
             return "about:blank"
         return url
 
-    plan = Plan.parse(dict(platform=platform, hours=336 if platform == "jobsdb" else 1,
-                           keywords=["AI engineering"], target=1, submit=True))
+    jobsdb = platform == "jobsdb"
+    plan = Plan.parse(dict(platform=platform, hours=336 if jobsdb else 1,
+                           keywords=["AI engineering"], target=1, submit=True,
+                           model="harness" if jobsdb else "deepseek", draft=jobsdb))
+    decision = Decision(9, "技能匹配", "engineering", "Software")
+    profile = Profile(prefer=["Python"], avoid=[], facts={
+        "demo": Fact(heading="Demo", detail="Built Python AI applications.", short="Python")
+    })
+    if jobsdb:
+        assessment = Assessment(role="engineering", preference="wanted", eligibility="clear", barrier=None,
+                                duties=[Finding(quote="@1", fact="demo", fit="direct")],
+                                resume="Software", reason="技能匹配")
+        verdict = Verdict("strong", assessment.reason, ("demo",), assessment, model_called=True)
+        decision = Decision(None, verdict.reason, assessment.role, assessment.resume, verdict.action,
+                            verdict.evidence, model_called=True, verdict=verdict)
+    # 将模型边界放在 Screen 外层，避免读取真实 profile 和 OpenRouter 凭据。
+    screen = Mock(profile=profile, router=Mock(spec_set=[]))
+    screen.evaluate.return_value = decision
     task = Task(plan, pipeline.cycle)
     # 材料和评分均为本地模拟，实际执行 DOM 操作、缓存检查及回执解析。
     with patch.object(driver, "get", local_page), \
          patch.object(type(driver), "current_url", new_callable=PropertyMock, side_effect=current), \
          patch.object(pipeline, "DEFAULT_HISTORY", history.path), \
          patch.object(pipeline.browser, "open_browser", return_value=nullcontext(driver)), \
-         patch("src.panel.models.Screen.evaluate", return_value=Decision(9, "技能匹配", "engineering", "Software")), \
-         patch("src.panel.models.Screen.__init__", return_value=None), \
+         patch.object(pipeline, "Screen", return_value=screen), \
+         patch("src.harness.workflow.ensure_jobsdb_draft", return_value="reused") as prepare, \
          patch("src.panel.apply.job_documents", side_effect=sample_documents) as documents, \
          patch.object(task, "confirm_submission", return_value=True) as confirm, \
          patch("src.panel.apply.load_answers", return_value={"Years?":"1","Language?":"English","Can you start?":"Yes"}), \
@@ -227,6 +244,8 @@ def verify(driver: WebDriver, temp: Path, platform: str) -> None:
             assert task.preview.poll()["image"].startswith("/9j/")
             task.preview.clear()
         pipeline.cycle(task)
+        screen.evaluate.assert_called_once()
+        assert prepare.call_count == int(jobsdb)
         assert documents.call_count == int(platform == "jobsdb")
         if platform == "jobsdb":
             check_materials(driver, LETTER)
@@ -238,8 +257,12 @@ def verify(driver: WebDriver, temp: Path, platform: str) -> None:
 
 def verify_decision_ui(driver: WebDriver) -> None:
     results = []
+    jobsdb_plans: list[tuple[str, bool, bool]] = []
 
     def simulate(task: Task) -> None:
+        if task.plan.platform == "jobsdb":
+            jobsdb_plans.append((task.plan.model, task.plan.draft, task.plan.submit))
+            return
         for key in ("111", "222"):
             job = Job("Demo", "Example", "Hong Kong", "", "Easy Apply", "linkedin",
                       platform_specific_data={"job_id": key})
@@ -259,6 +282,25 @@ def verify_decision_ui(driver: WebDriver) -> None:
                 driver.find_element(By.ID, action).click()
             wait.until(lambda d: engine.status()["state"] == "done")
             assert results == [False, True]
+            wait.until(lambda d: d.find_element(By.ID, "start").is_enabled())
+            driver.find_element(By.CSS_SELECTOR, '[data-site="jobsdb"]').click()
+            # 最终断言以 Engine 收到的计划为准，不能只看页面上的按钮文案。
+            for index, mode in enumerate(("jobsdbScreen", "jobsdbDraft", "jobsdbFull")):
+                assert driver.find_element(By.ID, "jobsdbScreen").is_selected()
+                Select(driver.find_element(By.ID, "model")).select_by_value("router")
+                driver.find_element(By.ID, mode).click()
+                driver.find_element(By.ID, "start").click()
+                if mode == "jobsdbFull":
+                    wait.until(lambda d: d.find_element(By.ID, "confirm").is_displayed())
+                    assert "平台授权" in driver.find_element(By.ID, "explain").text
+                    driver.find_element(By.ID, "cancel").click()
+                    assert len(jobsdb_plans) == index
+                    driver.find_element(By.ID, "start").click()
+                    driver.find_element(By.ID, "accept").click()
+                wait.until(lambda d: len(jobsdb_plans) == index + 1 and engine.status()["state"] == "done"
+                           and d.find_element(By.ID, "start").is_enabled()
+                           and d.find_element(By.ID, "jobsdbScreen").is_selected())
+            assert jobsdb_plans == [("router", False, False), ("harness", True, False), ("harness", True, True)]
         finally:
             if engine.task:
                 engine.task.stop()

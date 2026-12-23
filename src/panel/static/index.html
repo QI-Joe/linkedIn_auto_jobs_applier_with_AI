@@ -23,6 +23,15 @@
             <button type="button" data-site="jobsdb" aria-pressed="false"><i class="j">J</i>JobsDB</button>
             <button type="button" data-site="linkedin" aria-pressed="true"><i class="l">in</i>LinkedIn</button>
           </div>
+          <fieldset id="jobsdbModes" hidden aria-describedby="jobsdbInfo">
+            <legend>任务模式</legend>
+            <div class="choices">
+              <label><input type="radio" name="jobsdbMode" id="jobsdbScreen" checked>筛选</label>
+              <label><input type="radio" name="jobsdbMode" id="jobsdbDraft">筛选并生成</label>
+              <label><input type="radio" name="jobsdbMode" id="jobsdbFull">完整申请</label>
+            </div>
+            <p class="hint" id="jobsdbInfo" aria-live="polite"></p>
+          </fieldset>
           <label for="keywords">关键词队列 <span>每行一个，按顺序搜索</span></label>
           <textarea id="keywords" rows="3" required spellcheck="false">AI engineering
 software engineering</textarea>
@@ -39,7 +48,7 @@ software engineering</textarea>
             <option value="headed">有头 · 显示专用 Chrome，可能切换焦点</option>
             <option value="headless">无头 · 不显示浏览器窗口</option>
           </select></label>
-          <label class="switch"><input type="checkbox" id="submit"><b>真实投递</b><span id="submitHint">关闭时只筛选</span></label>
+          <label class="switch" id="submitBox"><input type="checkbox" id="submit"><b>真实投递</b><span id="submitHint">关闭时只筛选</span></label>
           <button class="primary" id="start" disabled>开始筛选</button>
         </fieldset>
       </form>
