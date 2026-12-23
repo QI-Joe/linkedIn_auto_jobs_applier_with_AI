@@ -2,6 +2,27 @@
 
 本分支 `feat/hk-application-harness` 的起点为 `origin/feat/linkedin-form-reliability` 的 `988cbf8`，先经过 Windows 环境提交 `4635ce7`，再增加本次功能。没有合入另一台电脑的未发布代码、原目录的 `resort/crawling` 或 `main`。设计与替换边界见 [岗位到草稿的调用链](design/hk-application-harness.md)。其他香港来源及对 JobOps 的取舍见[渠道调研](2026-12-23-hk-channels.md)。
 
+## 在另一台电脑从 GitHub 接手
+
+如果项目目录里已有本地修改，保留该目录和分支。进入原项目根目录，执行下列只读检查。若没有该仓库，可直接用 `git clone --branch feat/hk-application-harness https://github.com/QI-Joe/linkedIn_auto_jobs_applier_with_AI.git` 并跳至下一节。
+
+```powershell
+git status -sb
+git fetch origin
+git log --oneline --left-right HEAD...origin/feat/hk-application-harness
+git diff --stat HEAD...origin/feat/hk-application-harness
+```
+
+若要并排试跑，确保同名工作树和本地分支尚不存在，然后执行下列命令。工作树共享 Git 历史，但文件、虚拟环境和本地配置互相独立。
+
+```powershell
+git worktree add -b review/hk-harness ..\hk-harness-review origin/feat/hk-application-harness
+Set-Location ..\hk-harness-review
+git log -3 --oneline
+```
+
+先核对两笔改动。环境提交是 `4635ce7`，双站表单、筛选、材料与验收代码是 `ebabdb4`。其后的说明提交补充了远端接手方法。不要在有修改的旧目录覆盖文件。要保留另一台电脑自己的更新时，从它的最新已提交版本另建集成分支，按文末逐模块合并。只想试用时无需合并。
+
 ## 启动和输入
 
 本机已验证 Windows x64、CPython 3.10.20、Chrome 和 65 个锁定依赖，含 PDFium。上一个提交锁定 64 个，本次增加 PDFium。旧文档中的 Ubuntu 路线没有在本分支验证。请保留旧版 Word 和 LaTeX 材料。新模板名 latex，实际由 Chromium 打印。
@@ -64,6 +85,17 @@ git diff --stat HEAD...local-bundle/hk-harness
 ```
 
 在另一台电脑的最新代码上另建集成分支。若没有环境提交，先挑选 `4635ce7`，再挑选功能提交。若已有等效环境，只合并功能提交并单独核对新增的 PDFium 锁。独立 Resume Matcher、密钥、经历、Chrome 资料、历史库、证据页面均不在 Git 包内。
+
+## 首次排查
+
+| 现象 | 首先检查 |
+| --- | --- |
+| 工作台没有双轮复核或草稿开关 | 核对当前工作树和提交，旧任务空闲后从本目录启动 `.\Start-Panel.cmd --restart --no-open`，刷新浏览器 |
+| 模型未发送或暂停 | 看运行记录和 `main.py harness --budget`。正文过短、疑似提示指令、价格上限、未结算的网络失败都会阻止后续判断，切勿直接清空账本 |
+| 材料服务启动后看不到主简历 | Git 不携带私人数据。检查本机 3000 和 8000 两端服务是否来自同一上游目录，核实上游主简历编号和本机 profile |
+| 只有 CV，没有求职信 | 看 manifest.json 的 letter。未确认必须提供时不会生成。表单才能确认的要求需要在首次生成前人工指定 |
+| 同一岗位提示已有写入 | 先看 matcher.json 的 pending 和上游草稿，检查是否已生成或被人工编辑。删除标记后强行重试可能重复创建 |
+| 按钮没有继续 | 先核对岗位身份、表单是否切换、答案是否被恢复、文件名和报错。未知提交结果先查平台回执，不要反复点击 |
 
 ## 验收
 
