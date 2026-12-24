@@ -7,11 +7,12 @@ import json
 import unicodedata
 from pathlib import Path
 
-from selenium.common.exceptions import ElementNotInteractableException, ElementClickInterceptedException, NoSuchElementException
+from selenium.common.exceptions import (ElementNotInteractableException, ElementClickInterceptedException,
+                                         NoSuchElementException, StaleElementReferenceException)
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.remote.webelement import WebElement
-from selenium.webdriver.support.ui import Select
+from selenium.webdriver.support.ui import Select, WebDriverWait
 from src.utils.interaction import before_action
 from src.linkedin.field_spec import FieldResolver, FieldSpec, LIMIT, OPTIONAL
 
@@ -19,6 +20,24 @@ from src.linkedin.field_spec import FieldResolver, FieldSpec, LIMIT, OPTIONAL
 def plain_text(value: str) -> bool:
     # WebDriver 会把私用区字符解释成 Enter 等特殊按键。
     return bool(value.strip()) and value.isprintable() and all(unicodedata.category(c) != "Co" for c in value)
+
+
+def cover_letter_field(title: str, kind: str) -> bool:
+    """仅在明确要求粘贴求职信的多行框中使用本次岗位的信件。"""
+    prompt = OPTIONAL.sub("", " ".join(title.split()).strip(" *:：")).strip(" *:：.")
+    return kind == "textarea" and bool(re.fullmatch(
+        r"(?:(?:please )?(?:enter|provide|add|write|paste) )?(?:(?:a|your) )?cover(?:ing)? letter(?: here)?"
+        r"|[请請]?(?:填写|填寫|输入|輸入|粘贴|貼上)?(?:你的|您的)?求[职職]信", prompt, re.I))
+
+
+def resume_text_field(title: str, kind: str) -> bool:
+    # 简历旁允许明确的个人简介和作品集链接，未知声明与其他控件仍需核对。
+    name = OPTIONAL.sub("", title).strip(" *:：.").casefold()
+    if kind == "textarea" and name in {"summary", "professional summary"}:
+        return True
+    if kind in {"textarea", "text", "url"} and name in {"add your portfolio link", "portfolio link"}:
+        return True
+    return cover_letter_field(title, kind)
 
 
 Answer = str | list[str]
@@ -30,9 +49,8 @@ class ConfirmedAnswers(dict[str, Answer]):
         super().__init__(values)
         self.metadata = metadata
         self.modified = path.stat().st_mtime
-        dependencies = [path.parent / "preferences.json", path.parent.parent / "backup.yaml",
-                        path.parent.parent / "plain_text_resume.yaml", path.parent.parent / "panel_answers.json"]
-        self.updated = max((p.stat().st_mtime for p in dependencies if p.exists()), default=0)
+        resume = path.parent.parent / "plain_text_resume.yaml"
+        self.updated = resume.stat().st_mtime if resume.is_file() else 0
 
     def lookup(self, title: str, kind: str, options: list[str]) -> Answer | None:
         value = self.get(title)
@@ -213,7 +231,11 @@ class Question:
                 return False
             limit = re.search(r"(?:up to|at most|max(?:imum)?(?: of)?|最多选?择?)\s*(\d+)", self.title, re.I)
             return not limit or len(answer) <= int(limit[1])
-        if not isinstance(answer, str) or not plain_text(answer):
+        if not isinstance(answer, str):
+            return False
+        # 求职信保留 LF 段落。回车、制表符和 WebDriver 特殊键仍禁止。
+        text = answer.replace("\n", " ") if cover_letter_field(self.title, self.kind) else answer
+        if not plain_text(text):
             return False
         if self.kind in {"select", "radio"}:
             return self.options.count(answer) == 1 and not re.fullmatch(
@@ -237,7 +259,32 @@ class Question:
         if self.current() == answer:
             return True
         before_action()
-        if self.kind == "radio":
+        if (self.kind == "text" and self.title.casefold() == "enter city or location"
+                and self.field.get_attribute("aria-autocomplete") == "list" and isinstance(answer, str)):
+            # 只选完整城市名，不能用下拉第一项代替精确匹配。
+            self.field.send_keys(Keys.CONTROL, "a", Keys.NULL, answer.split(",")[0])
+
+            def city_option(driver: object) -> WebElement | None:
+                owner = self.field.find_element(By.XPATH, './ancestor::*[@role="dialog" or @data-testid="dialog"][1]')
+                matches = [el for el in owner.find_elements(By.CSS_SELECTOR, '[role="option"],[role="listbox"] li')
+                           if el.is_displayed() and el.text.strip() == answer]
+                return matches[0] if len(matches) == 1 else None
+
+            option = WebDriverWait(self.field.parent, 6).until(city_option)
+            before_action()
+            option.click()
+        elif self.kind == "textarea" and isinstance(answer, str) and len(answer) > 50:
+            # 受控长文本框逐键输入时会丢字。核对焦点和选区后一次插入，不经过系统剪贴板。
+            self.field.send_keys(Keys.CONTROL, "a", Keys.NULL)
+            driver = self.field.parent
+            if not driver.execute_script("""
+                const f = arguments[0];
+                return f === document.activeElement && f.tagName === 'TEXTAREA' && !f.readOnly &&
+                    !f.disabled && f.selectionStart === 0 && f.selectionEnd === f.value.length;
+            """, self.field):
+                return False
+            driver.execute_cdp_cmd("Input.insertText", {"text": answer})
+        elif self.kind == "radio":
             self.controls[self.options.index(answer)][1].click()
         elif self.kind == "select":
             Select(self.field).select_by_visible_text(answer)
@@ -332,7 +379,7 @@ def contact_fields(dialog: WebElement, fields: list[WebElement], types: list[str
         title = clean(field_prompt(dialog, field))
         name = OPTIONAL.sub("", title).strip()
         contact = kind in {"tel", "email"} or (kind == "select-one" and re.fullmatch(
-            r"(?:email(?: address)?|phone country code|country code|mobile phone country code|)", name, re.I))
+            r"(?:email(?: address)?|邮箱地址|電郵地址|電子郵件地址|phone country code|country code|mobile phone country code|)", name, re.I))
         if contact:
             if not (field.get_attribute("value") or "").strip():
                 errors.append(f"{kind} · 联系方式未预填")
@@ -361,7 +408,8 @@ def plan_fields(dialog: WebElement, questions: list[Question], answers: dict[str
         # 身份字段只用最新本机资料，防止旧岗位的英文名覆盖偏好。
         identity = re.search(r"\bname\b|surname|姓名|^(姓|名)$", q.title, re.I)
         value = None
-        if not identity:
+        recalculate = re.search(r"多少年|\byears?\b.*\bexperience\b|\bexperience\b.*\byears?\b", q.title, re.I)
+        if not identity and not recalculate and not resume_text_field(q.title, q.kind):
             value = (answers.lookup(q.title, q.kind, q.options) if isinstance(answers, ConfirmedAnswers)
                      else answers.get(q.title))
         source = "已确认缓存"
@@ -388,17 +436,50 @@ def plan_fields(dialog: WebElement, questions: list[Question], answers: dict[str
     return planned
 
 
+def rebind_questions(dialog: WebElement, specs: list[FieldSpec]) -> list[Question]:
+    """受控组件会在选择后重建 radio。只接受原弹窗中整页题目、顺序和约束完全相同的情况。"""
+    fields = dialog.find_elements(By.CSS_SELECTOR, 'input:not([type=hidden]):not([type=file]),select,textarea')
+    result: list[Question] = []
+    processed: list[WebElement] = []
+    for field in fields:
+        if field in processed:
+            continue
+        question = read_question(dialog, field, field.get_attribute("type"))
+        processed.extend(control for control, _ in question.controls)
+        if len(result) >= len(specs) or question.describe(dialog) != specs[len(result)]:
+            raise ValueError("重绘后题目、选项或字段约束发生变化")
+        result.append(question)
+    if len(result) != len(specs):
+        raise ValueError("重绘后题目数量发生变化")
+    return result
+
+
 def complete_step(dialog: WebElement, answers: dict[str, Answer], resume: bool,
                   resolver: Resolver | None = None, issues: list[str] | None = None,
                   expected: list[tuple[Question, Answer]] | None = None,
-                  report: Callable[[str], None] | None = None) -> bool:
+                  report: Callable[[str], None] | None = None, *, company: str = "") -> bool:
     """整页识别、整页决策、最后才写入并回读，任何未知必填项都阻止 Next。"""
     errors = issues if issues is not None else []
     fields = dialog.find_elements(By.CSS_SELECTOR, 'input:not([type=hidden]):not([type=file]),select,textarea')
     if resume:
         from src.linkedin.scraper import resume_rows
         radios = [r for _, r, _ in resume_rows(dialog)]
-        return all(field in radios for field in fields)
+        # 简历和求职信可能在同一页，其他未知控件仍交给人工。
+        fields = [field for field in fields if field not in radios]
+        if company:
+            # 单页申请中的默认关注已被取消。其他复选框不能当作关注选项略过。
+            follow = " ".join(f"Follow {company} to stay up to date with their page".split()).casefold()
+            fields = [f for f in fields if not (f.get_attribute("type") == "checkbox" and not f.is_selected()
+                      and " ".join(f.accessible_name.split()).casefold() == follow)]
+        if not fields:
+            return True
+        if any(f.get_attribute("type") == "tel" for f in fields):
+            fields = contact_fields(dialog, fields, [f.get_attribute("type") for f in fields], resolver, errors)
+            if errors or not fields:
+                return not errors
+        if any(not resume_text_field(clean(field_prompt(dialog, f)), f.get_attribute("type")) for f in fields):
+            errors.append("简历页存在无法核实的额外控件")
+            return False
     if not fields:
         errors.append("未发现可识别控件")
         return False
@@ -434,10 +515,42 @@ def complete_step(dialog: WebElement, answers: dict[str, Answer], resume: bool,
     planned = plan_fields(dialog, list(questions.values()), answers, resolver, errors, report)
     if errors:
         return False
-    for q, value in planned:
+    # 仅处理普通雇主问题，联系方式和简历页保持原有更严格的校验。
+    can_rebind = not resume and len(fields) == sum(len(q.controls) or 1 for q in questions.values())
+    specs = [q.describe(dialog) for q in questions.values()] if can_rebind else []
+
+    def refresh(done: int) -> None:
+        if not specs:
+            raise StaleElementReferenceException()
+        current = rebind_questions(dialog, specs)
+        by_title = {q.title: q for q in current}
+        planned[:] = [(by_title[q.title], answer) for q, answer in planned]
+        if any(not q.matches(answer) for q, answer in planned[:done]):
+            raise ValueError("重绘后已填写的答案发生变化")
+        selected = {q.title for q, _ in planned}
+        if any(not q.blank() for q in current if q.title not in selected):
+            raise ValueError("重绘后选填项出现未确认内容")
+
+    for index, (q, value) in enumerate(planned):
         try:
-            previous = q.current() if report else None
-            verified = q.write(value)
+            try:
+                previous = q.current()
+            except StaleElementReferenceException:
+                refresh(index)
+                q = planned[index][0]
+                previous = q.current()
+            try:
+                verified = q.write(value)
+            except StaleElementReferenceException:
+                # 写入可能已经发生，禁止补点。只在新控件保留了目标答案时继续。
+                refresh(index + 1)
+                q = planned[index][0]
+                verified = True
+                if report:
+                    report("页面已重绘，已重新核对本页题目和答案")
+        except ValueError as exc:
+            errors.append(str(exc))
+            return False
         except (ElementNotInteractableException, ElementClickInterceptedException, NoSuchElementException):
             errors.append(f"{q.kind} · {q.title[:120]} · 选项缺失或无法交互，未重复点击")
             return False

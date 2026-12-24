@@ -1,4 +1,6 @@
 """按职位核实本地材料，在页面中填写和复核纯文本求职信。"""
+from collections.abc import Callable
+from hashlib import sha256
 import json
 from pathlib import Path
 import re
@@ -7,6 +9,7 @@ from pypdf import PdfReader
 from pypdf.errors import PyPdfError
 from selenium.common.exceptions import StaleElementReferenceException
 from selenium.webdriver.common.by import By
+from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.remote.webdriver import WebDriver
 from selenium.webdriver.remote.webelement import WebElement
 from selenium.webdriver.support.ui import WebDriverWait
@@ -15,6 +18,8 @@ from src.harness.prepare import job_identity
 from src.harness.screen import Profile, Verdict, decide, excerpts
 from src.harness.workflow import destination
 from src.jobsdb.scraper import step
+from src.jobsdb.resume_cache import selected_id
+from src.utils.interaction import before_action
 from src.preparation.history import onsite_eligible
 from src.preparation.materials import digest
 from src.utils.job import Job
@@ -131,20 +136,59 @@ def letter_box(driver: WebDriver) -> WebElement | None:
     # 不能选择任意 textarea，避免将信件误填入附加问题或声明。
     return single_visible(driver, 'textarea[name="coverLetter"], textarea#coverLetter, '
                           'textarea[data-testid="cover-letter-text"], [data-testid="cover-letter-write"] textarea, '
-                          'textarea[data-automation="coverLetter"]')
+                          'textarea[data-automation="coverLetter"], textarea[data-testid="coverLetterTextInput"]')
+
+
+def write_radio(driver: WebDriver) -> WebElement | None:
+    # 站点用可见 label 包装透明的原生 radio；选中状态只读 radio 本身。
+    controls = driver.find_elements(By.CSS_SELECTOR, 'input[type="radio"][data-testid="coverLetter-method-change"]')
+    if len(controls) > 1:
+        raise DocumentCheck("找到多个写信选项，无法确认目标")
+    return controls[0] if controls else None
 
 
 def require_letter(driver: WebDriver, key: str, text: str) -> None:
     box = letter_box(driver)
     if step(driver, key) != "" or not box or box.get_property("value") != text:
         raise DocumentCheck("求职信被截断、回滚或页面已变化，未继续")
+    if box.get_attribute("data-testid") == "coverLetterTextInput":
+        mode = write_radio(driver)
+        if not mode or not mode.is_selected():
+            raise DocumentCheck("页面没有选中填写求职信模式")
     if box.get_attribute("aria-invalid") == "true" or not driver.execute_script("return arguments[0].validity.valid", box):
         raise DocumentCheck("求职信文本框未通过网页校验")
 
 
-def write_letter(driver: WebDriver, key: str, text: str) -> None:
+def generated_letter(job: Job, text: str) -> bool:
+    """同名职位很常见。只允许替换能逐字匹配本地生成记录的旧信。"""
+    root = destination(job).parent
+    checksum = sha256(text.encode("utf8")).hexdigest()
+    for manifest in root.glob("*/supplied*/manifest.json"):
+        if not manifest.parent.parent.name.isdecimal() or manifest.is_symlink():
+            continue
+        try:
+            data = json.loads(manifest.read_bytes())
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict) and data.get("letter") == checksum:
+            previous = manifest.with_name("Cover-Letter.txt")
+            if previous.is_file() and not previous.is_symlink() and digest(previous) == checksum:
+                return True
+    return False
+
+
+def write_letter(driver: WebDriver, key: str, text: str, *, job: Job | None = None) -> None:
     if step(driver, key) != "" or not text.strip() or "\r" in text:
         raise DocumentCheck("不是当前职位的材料页或求职信格式不符")
+    write_mode = write_radio(driver)
+    if write_mode and not write_mode.is_selected():
+        labels = driver.find_elements(By.CSS_SELECTOR, 'label[for]')
+        matches = [el for el in labels if el.get_attribute("for") == write_mode.get_attribute("id")
+                   and el.text.strip() == "Write a cover letter" and el.is_displayed()]
+        if len(matches) != 1 or not write_mode.is_enabled():
+            raise DocumentCheck("写信选项的标签无法核实")
+        matches[0].click()
+        WebDriverWait(driver, 5).until(letter_box)
     box = letter_box(driver)
     if box is None:
         mode = single_visible(driver, '[data-testid="cover-letter-write"], label[for="coverLetter-write"]')
@@ -160,13 +204,29 @@ def write_letter(driver: WebDriver, key: str, text: str) -> None:
         raise DocumentCheck("求职信文本框不可写")
     previous = box.get_property("value")
     if previous and previous != text:
-        raise DocumentCheck("文本框已有不同内容，保留原文并停止")
+        # JobsDB 自动带入上次申请的旧信。只替换明确指向另一职位的信，并保留原始副本。
+        old = re.match(r"Dear Hiring (?:Team|Manager),\s+I am applying for the (?:role )?([^\n]+)", previous)
+        if (not job or not old or job.get_platform_data("job_id") != key
+                or ((job.title.casefold() in previous.casefold() or job.company.casefold() in previous.casefold())
+                    and not generated_letter(job, previous))
+                or box.get_attribute("data-testid") != "coverLetterTextInput"):
+            raise DocumentCheck("文本框已有不同内容，保留原文并停止")
+        folder = destination(job) / "previous-letters"
+        folder.mkdir(parents=True, exist_ok=True)
+        backup = folder / (sha256(previous.encode()).hexdigest() + ".txt")
+        if not backup.exists():
+            backup.write_bytes(previous.encode())
+        if backup.read_bytes() != previous.encode() or box.get_property("value") != previous:
+            raise DocumentCheck("旧信备份或页面内容发生变化，未覆盖")
     limit = box.get_property("maxLength")
     # 浏览器按 UTF-16 单元计长度，不能按字节或单词截断。
     if isinstance(limit, int) and limit >= 0 and len(text.encode("utf-16-le")) // 2 > limit:
         raise DocumentCheck("求职信超过文本框长度限制，未截断")
-    if not previous:
-        box.send_keys(text)
+    if previous != text:
+        if previous:
+            box.send_keys(Keys.CONTROL, "a", Keys.NULL, text)
+        else:
+            box.send_keys(text)
         driver.execute_script("arguments[0].blur()", box)
     require_letter(driver, key, text)
 
@@ -181,3 +241,50 @@ def review_matches(driver: WebDriver, resume: str, text: str) -> bool:
     # 审阅页里的换行和署名也要核对，不能仅确认有前缀或附件图标。
     actual = letter.get_property("innerText") or ""
     return resume in file.text.splitlines() and actual.replace("\r\n", "\n") == text
+
+
+def summary_matches(driver: WebDriver, resume: str) -> bool:
+    """简略审阅页不能单独证明信件内容，必须配合从编辑页回读的证据。"""
+    file = single_visible(driver, '[data-testid="resume-upload"]')
+    notice = single_visible(driver, '[data-testid="cover-letter-write"]')
+    other = single_visible(driver, '[data-testid="cover-letter-dont"], [data-testid="cover-letter-upload"], '
+                           '[data-testid="cover-letter-text"]')
+    return bool(file and resume in file.text.splitlines() and notice and not other
+                and notice.text.strip() == "You wrote a cover letter for this application")
+
+def verify_review_editors(driver: WebDriver, key: str, identifier: str, text: str,
+                          guard: Callable[[], None]) -> None:
+    """审阅摘要不包含正文。逐一打开编辑对话框，只读核对，取消退出。"""
+    wait = WebDriverWait(driver, 12, ignored_exceptions=(StaleElementReferenceException,))
+    for kind in ("cover-letter", "resume"):
+        guard()
+        if step(driver, key) != "/review" or not summary_matches(driver, "Resume.pdf"):
+            raise DocumentCheck("核对前审阅页或附件摘要已变化")
+        edit = single_visible(driver, f'button[data-testid="edit-{kind}"]')
+        if not edit or edit.get_attribute("type") != "button" or not edit.is_enabled():
+            raise DocumentCheck("未找到唯一的材料编辑入口")
+        before_action()
+        edit.click()
+        cancel = wait.until(lambda d: single_visible(d, 'button[data-testid="cancel-document"]'))
+        # 限定在同时含保存、取消的最近容器，避免把背景里的旧材料误作新材料。
+        container = cancel.find_element(By.XPATH, './ancestor::*[.//button[@data-testid="save-document"] '
+                                        'and (.//textarea or .//input[@type="radio"])][1]')
+        if kind == "cover-letter":
+            box = wait.until(lambda _: letter_box(container))
+            if box.get_property("value") != text:
+                raise DocumentCheck("保存后的求职信与原文或落款不一致")
+            mode = write_radio(container)
+            if mode and not mode.is_selected():
+                raise DocumentCheck("保存后的求职信模式已变化")
+        else:
+            choice = wait.until(lambda _: selected_id(container, "Resume.pdf"))
+            if choice != identifier:
+                raise DocumentCheck("审阅页实际简历编号与原件不一致")
+        guard()
+        if step(driver, key) != "/review" or cancel.text.strip() != "Cancel" or not cancel.is_enabled():
+            raise DocumentCheck("未找到明确的取消按钮")
+        before_action()
+        cancel.click()
+        wait.until(lambda d: not single_visible(d, 'button[data-testid="cancel-document"]'))
+    if step(driver, key) != "/review" or not summary_matches(driver, "Resume.pdf"):
+        raise DocumentCheck("材料核验后审阅页已变化")

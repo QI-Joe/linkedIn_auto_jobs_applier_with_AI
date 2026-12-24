@@ -23,6 +23,19 @@ class SimplifedGPT:
         return prompt | self.llm | StrOutputParser()
     
     def standard_simplified_profile_chain(self, question: dict) -> list[str]:
+        if isinstance(self.job_application_profile, dict):
+            # 旧版在线入口的答案也来自主 YAML，不发送原始履历或猜测选项。
+            from src.panel.profile_answers import answers_from_profile
+            prompt = question["Question"]
+            options = question["options"]
+            labels = list(options.values())
+            kind = "checkbox" if question.get("multiple") else "select"
+            form = [dict(question=prompt, options=labels, type=kind)]
+            value = answers_from_profile(form, self.job_application_profile).get(prompt)
+            if not value or len(set(labels)) != len(labels):
+                raise ValueError("主 YAML 缺少可核实的选项或选项重复")
+            selected = value if isinstance(value, list) else [value]
+            return [key for key, label in options.items() if label in selected]
         sections = {"experience_details", "availability", "salary_expectations", "languages",
                     "visa_in_hk", "develop_role", "programming_languages"}
         section_prompt = """

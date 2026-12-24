@@ -8,6 +8,7 @@ import shutil
 from tempfile import TemporaryDirectory
 from pathlib import Path
 from urllib.parse import urlsplit
+import re
 
 from selenium.common.exceptions import StaleElementReferenceException, TimeoutException, WebDriverException
 from selenium.webdriver.common.by import By
@@ -17,10 +18,11 @@ from selenium.webdriver.support.ui import WebDriverWait
 
 from src.linkedin import scraper
 from src.linkedin.upload import resume_picker
-from src.linkedin.resume_cache import FreshUpload, existing_links, select_saved, upload_notice
+from src.linkedin.resume_cache import (FreshUpload, ResumeSaveTimeout, existing_links, remote_digest,
+                                       save_for_reuse, select_saved, upload_notice)
 from src.linkedin.questions import Answer, Question, Resolver, complete_step, question_titles
 from src.preparation.history import JobHistory, onsite_eligible
-from src.preparation.attachments import UploadRecord, resume_name
+from src.preparation.attachments import UploadRecord, resume_name, letter_name
 from src.preparation.materials import check_resume, digest
 from src.utils.job import Job
 from src.utils.ui_ready import action_ready
@@ -58,8 +60,12 @@ class Package:
 
 def require_job(url: str, job: Job) -> None:
     current = urlsplit(url)
+    expected = urlsplit(job.link).path.rstrip("/")
+    paths = {expected}
+    if re.fullmatch(r"/jobs/view/[0-9]+", expected) and expected.split("/")[-1] == job.get_platform_data("job_id"):
+        paths.add(expected + "/apply")
     if (current.scheme != "https" or current.netloc != "www.linkedin.com"
-            or current.path.rstrip("/") != urlsplit(job.link).path.rstrip("/")):
+            or current.path.rstrip("/") not in paths):
         raise ValueError("当前页面与材料包中的 LinkedIn 职位不一致")
 
 
@@ -90,8 +96,10 @@ class ReviewTrace:
     stage: str = "职位页"
     reason: str = ""
     confirm: Callable[[], bool] | None = None
+    cover_pdf: Callable[[Path], None] | None = None
     verify_retry: bool = False
     retryable: bool = False
+    persist_resume: bool = False
 
     def stop(self, message: str, *, technical: bool = False) -> str:
         self.retryable = technical and self.stage != "审阅页"
@@ -109,8 +117,15 @@ def review(driver: WebDriver, history: JobHistory, package: Package,
     with TemporaryDirectory(prefix="resume-") as folder:
         staged = Path(folder) / resume_name(package.resume)
         try:
+            result = _advance(driver, history, package, allow_submit, daily_limit, staged,
+                              cache_only, answers or {}, before_submit, resolver, trace)
+            if result != "RESUME_SAVED":
+                return result
+            # 只在尚未点击 Review / Submit 的首次保存后回来一次，禁止再次上传。
+            trace.verify_retry = True
+            trace.stage = "返回原职位"
             return _advance(driver, history, package, allow_submit, daily_limit, staged,
-                            cache_only, answers or {}, before_submit, resolver, trace)
+                            True, answers or {}, before_submit, resolver, trace)
         except TimeoutException:
             return trace.stop("等待超时，未确认页面已就绪", technical=True)
         except StaleElementReferenceException:
@@ -133,6 +148,25 @@ def _verified_card(driver: WebDriver, package: Package, label: str, upload: Fres
     except StaleElementReferenceException:
         return False
     return False
+
+
+def _letter_step(driver: WebDriver, package: Package, label: str, filename: str) -> tuple | bool:
+    """刚上传的求职信只能在当前岗位、原步骤和所选简历不变时确认。"""
+    require_job(driver.current_url, package.job)
+    step = scraper.dialog_step(driver)
+    if not step or step[1] != label or not scraper.resume_step(step[0]):
+        return False
+    dialog = step[0]
+    if [line.strip() for line in dialog.text.splitlines()].count(filename) != 1:
+        return False
+    rows = scraper.resume_rows(dialog)
+    active = [row for name, radio, row in rows if radio.is_selected() and name != filename]
+    letters = [(radio, row) for name, radio, row in rows if name == filename]
+    if letters and (len(letters) != 1 or not letters[0][0].is_selected()):
+        return False
+    if len(active) != 1 or remote_digest(driver, active[0]) != package.checksum:
+        return False
+    return step
 
 
 def ready_entry(driver: WebDriver, wait: WebDriverWait) -> WebElement | None:
@@ -192,6 +226,57 @@ def _advance(driver: WebDriver, history: JobHistory, package: Package,
     start.click()
     trace.stage = "打开 Easy Apply"
     verified_name = ""
+    cover_name = ""
+    fresh: tuple[FreshUpload, WebElement] | None = None
+
+    def finish(dialog: WebElement, button: WebElement, verified_name: str,
+               expected: list[tuple[Question, Answer]] | None = None) -> str:
+        label = "Submit application"
+
+        def valid_single_page() -> bool:
+            if expected is None:
+                return True
+            # 同名 Resume.pdf 可能有多份，必须复核被选中的那一份。
+            rows = scraper.resume_rows(dialog)
+            selected = [row for name, radio, row in rows if radio.is_selected() and name == verified_name]
+            if len(selected) != 1 or sum(radio.is_selected() for _, radio, _ in rows) != 1:
+                return False
+            if fresh:
+                # 新上传的临时卡片可能没有下载链接。只接受同次上传、同一卡片和完整旧列表。
+                upload, card = fresh
+                if (selected[0] != card or digest(staged) != package.checksum
+                        or not upload.matches(driver, dialog, package.checksum)):
+                    return False
+            elif remote_digest(driver, selected[0]) != package.checksum:
+                return False
+            return all(question.matches(value) for question, value in expected)
+
+        trace.stage = "审阅页"
+        if not verified_name or verified_name not in [line.strip() for line in dialog.text.splitlines()]:
+            return trace.stop("未回显已核实的简历文件名")
+        if cover_name and cover_name not in [line.strip() for line in dialog.text.splitlines()]:
+            return trace.stop("审阅页没有回显本岗位的求职信文件名")
+        trace.report("审阅页已核实简历文件名" + ("和求职信文件名" if cover_name else ""))
+        if not allow_submit:
+            return trace.stop("仅预览，未提交")
+        if not scraper.skip_follow(dialog, job.company):
+            return trace.stop("未能核实审阅页的附加勾选项")
+        if not action_ready(driver, button, label) or scraper.needs_input(dialog):
+            return trace.stop("提交按钮不可用或仍有无效字段")
+        # 等待期间页面可能重绘，不能把旧按钮用于变化后的申请。
+        if not valid_single_page():
+            return trace.stop("单页申请的简历或答案未通过回读")
+        original = dialog.text
+        if trace.confirm and not trace.confirm():
+            return trace.stop("未获得本次提交确认，未发送")
+        before_action()
+        require_job(driver.current_url, job)
+        current = scraper.dialog_step(driver)
+        if (not current or current[2] != button or current[1] != label or current[0].text != original or not valid_single_page()
+                or scraper.needs_input(current[0]) or not action_ready(driver, button, label)
+                or any(c.is_selected() for c in current[0].find_elements(By.CSS_SELECTOR, 'input[type="checkbox"]'))):
+            return trace.stop("提交前审阅页有变化，未提交")
+        return submit(driver, history, job, button, daily_limit, guard)
     visited = set()
     for _ in range(8):
         dialog, label, button = wait.until(scraper.dialog_step)
@@ -200,57 +285,34 @@ def _advance(driver: WebDriver, history: JobHistory, package: Package,
         if key in visited:
             return trace.stop("再次遇到同一步骤，未重复点击")
         visited.add(key)
-        if label == "Submit application":
-            trace.stage = "审阅页"
-            if not verified_name or verified_name not in [line.strip() for line in dialog.text.splitlines()]:
-                return trace.stop("未回显已核实的简历文件名")
-            trace.report("审阅页已核实简历文件名")
-            if not allow_submit:
-                return trace.stop("仅预览，未提交")
-            if not scraper.skip_follow(dialog, job.company):
-                return trace.stop("未能核实审阅页的附加勾选项")
-            if not action_ready(driver, button, label) or scraper.needs_input(dialog):
-                return trace.stop("提交按钮不可用或仍有无效字段")
-            # 等待期间页面可能重绘，不能把旧按钮用于变化后的申请。
-            original = dialog.text
-            if trace.confirm and not trace.confirm():
-                return trace.stop("未获得本次提交确认，未发送")
-            before_action()
-            require_job(driver.current_url, job)
-            current = scraper.dialog_step(driver)
-            if (not current or current[2] != button or current[1] != label or current[0].text != original
-                    or scraper.needs_input(current[0]) or not action_ready(driver, button, label)
-                    or any(c.is_selected() for c in current[0].find_elements(By.CSS_SELECTOR, 'input[type="checkbox"]'))):
-                return trace.stop("提交前审阅页有变化，未提交")
-            return submit(driver, history, job, button, daily_limit, guard)
-
         resume = scraper.resume_step(dialog)
         contact = bool(dialog.find_elements(By.CSS_SELECTOR, 'input[type="tel"]'))
+        # 单页申请第一次就显示提交按钮，仍需逐项核对联系方式和简历。
+        single = resume and not verified_name and label == "Submit application"
+        if label == "Submit application" and not single:
+            return finish(dialog, button, verified_name)
         trace.stage = "简历页" if resume else ("联系方式页" if contact else "雇主问题页")
         trace.report(f"{trace.stage} · 已定位 {label}")
         fields = dialog.find_elements(By.CSS_SELECTOR, "input,select,textarea")
         issues: list[str] = []
         expected: list[tuple[Question, Answer]] = []
-        if not complete_step(dialog, answers, resume, resolver, issues, expected=expected, report=trace.report):
-            if issues:
-                return trace.stop(" / ".join(issues[:8]))
-            reason = "存在未识别的简历卡片或附加字段" if resume else (
-                "联系方式未完整预填或包含其他字段" if contact else "题目缺少确认答案或控件无法核对")
-            if not contact and not resume:
-                titles = question_titles(dialog)
-                if titles:
-                    reason += " · 本页题目 " + " / ".join(titles)
-            return trace.stop(reason)
+        if single and not scraper.skip_follow(dialog, job.company):
+            return trace.stop("单页申请存在未核实的勾选项")
         if resume:
             if verified_name or package.checksum != digest(package.resume):
                 return trace.stop("重复简历步骤或本地文件已发生变化")
-            verified_name = select_saved(driver, dialog, package.resume, package.checksum)
+            try:
+                verified_name = select_saved(driver, dialog, package.resume, package.checksum)
+            except TimeoutException:
+                return trace.stop("切换简历后未能核实唯一选中的文件内容，未重复上传", technical=True)
             if verified_name:
                 trace.report(f"简历页已复用内容一致的 {verified_name}")
             else:
                 if cache_only:
                     return trace.stop("没有可核验的同名简历，当前只允许缓存")
                 rows = scraper.resume_rows(dialog)
+                if len(rows) >= 3:
+                    return trace.stop("已保存三份或更多简历，未找到内容相符的版本，未追加上传")
                 before = Counter(name for name, _, _ in rows)
                 old_links = existing_links(rows, staged.name)
                 if len(old_links) != before[staged.name]:
@@ -263,6 +325,16 @@ def _advance(driver: WebDriver, history: JobHistory, package: Package,
                 require_job(driver.current_url, job)
                 if guard:
                     guard()
+                record = UploadRecord("linkedin", staged, history.path.parent / "resume_versions")
+                if trace.persist_resume and allow_submit:
+                    trace.stage = "求职设置保存简历"
+                    trace.report("站内未找到对应版本，正在求职设置中首次保存")
+                    try:
+                        save_for_reuse(driver, staged, package.checksum, before, record, guard)
+                    except ResumeSaveTimeout as exc:
+                        return trace.stop(exc.msg or "求职设置加载超时", technical=True)
+                    trace.report("已刷新核对站内列表，返回原职位复核简历内容")
+                    return "RESUME_SAVED"
                 field = scraper.resume_input(dialog)
                 dynamic = field is None
                 picker = resume_picker(driver, dialog, staged.suffix) if dynamic else nullcontext(field)
@@ -273,7 +345,6 @@ def _advance(driver: WebDriver, history: JobHistory, package: Package,
                     if guard:
                         guard()
                     before_action()
-                    record = UploadRecord("linkedin", staged, history.path.parent / "resume_versions")
                     upload = FreshUpload(staged.name, before, upload_notice(driver), old_links)
                     record.reserve()
                     trace.stage = "简历上传"
@@ -288,7 +359,65 @@ def _advance(driver: WebDriver, history: JobHistory, package: Package,
                             return trace.stop(upload.reason + "，未重复上传", technical=True)
                 trace.stage = "简历页"
                 verified_name = staged.name
+                if single:
+                    chosen = [card for name, radio, card in scraper.resume_rows(dialog)
+                              if radio.is_selected() and name == staged.name]
+                    if len(chosen) != 1 or not upload.matches(driver, dialog, package.checksum):
+                        return trace.stop("无法重新核实本次上传的单页简历")
+                    fresh = upload, chosen[0]
                 trace.report("已上传并核对 " + verified_name)
+            # 切换同名文件会替换单选框。附件核实之后再获取控件，避免重绘丢失同页答案。
+            key = scraper.step_key(dialog, label)
+            fields = dialog.find_elements(By.CSS_SELECTOR, "input,select,textarea")
+        if not complete_step(dialog, answers, resume, resolver, issues, expected=expected, report=trace.report,
+                             company=job.company if single else ""):
+            if issues:
+                return trace.stop(" / ".join(issues[:8]))
+            reason = "存在未识别的简历卡片或附加字段" if resume else (
+                "联系方式未完整预填或包含其他字段" if contact else "题目缺少确认答案或控件无法核对")
+            if not contact and not resume:
+                titles = question_titles(dialog)
+                if titles:
+                    reason += " · 本页题目 " + " / ".join(titles)
+            return trace.stop(reason)
+        if resume:
+            # 只操作独立的求职信入口。不能复用简历控件或覆盖现有附件。
+            cover_buttons = dialog.find_elements(By.XPATH, './/button[normalize-space(.)="Upload cover letter"]')
+            if cover_buttons and trace.cover_pdf:
+                if len(cover_buttons) != 1 or single or expected:
+                    return trace.stop("求职信上传入口不唯一或同页还含其他问题")
+                pdf = staged.parent / letter_name(job.company)
+                old_files = {line.strip() for line in dialog.text.splitlines()
+                             if line.strip().lower().endswith((".pdf", ".docx", ".doc"))}
+                if old_files - {name for name, _, _ in scraper.resume_rows(dialog)}:
+                    return trace.stop("页面已有独立附件，未覆盖")
+                trace.cover_pdf(pdf)
+                require_job(driver.current_url, job)
+                if guard:
+                    guard()
+                checksum = digest(pdf)
+                with resume_picker(driver, dialog, ".pdf", cover=True) as target:
+                    if target is None or digest(pdf) != checksum:
+                        return trace.stop("无法核实求职信上传控件或文件已变化")
+                    before_action()
+                    require_job(driver.current_url, job)
+                    target.send_keys(str(pdf.resolve()))
+                    trace.stage = "求职信上传后回读"
+                    dialog, label, button = wait.until(lambda d: _letter_step(d, package, label, pdf.name))
+                cover_name = pdf.name
+                trace.report("已核实上传求职信 " + cover_name + " 并复核原简历")
+                trace.stage = "简历页"
+                key = scraper.step_key(dialog, label)
+                fields = dialog.find_elements(By.CSS_SELECTOR, "input,select,textarea")
+        if single:
+            if not allow_submit:
+                return trace.stop("仅预览，未提交")
+            return finish(dialog, button, verified_name, expected)
+        if not resume and not contact and expected and scraper.step_key(dialog, label) == key:
+            # 只有计划中的目标已重新绑定到当前页，才更新下一步的控件快照。
+            current_fields = dialog.find_elements(By.CSS_SELECTOR, "input,select,textarea")
+            if current_fields != fields and all(q.field in current_fields and q.matches(v) for q, v in expected):
+                fields = current_fields
         if scraper.needs_input(dialog):
             return trace.stop("页面仍有未通过校验的必填项")
         before_action()

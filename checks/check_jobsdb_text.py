@@ -49,7 +49,9 @@ class TextApplicationTests(unittest.TestCase):
 
     def test_missing_package_blocks_before_opening_form(self) -> None:
         self.record.unlink()
-        with patch("src.panel.apply.open_draft") as open_form:
+        with patch("src.panel.apply.open_draft") as open_form, \
+                patch("src.harness.application.destination", return_value=self.folder), \
+                patch("src.harness.application.resume_source", return_value=self.resume):
             with self.assertRaisesRegex(DocumentCheck, "manifest.json"):
                 jobsdb(Mock(), Mock(), self.job, Mock(), Mock(), "AI")
             open_form.assert_not_called()

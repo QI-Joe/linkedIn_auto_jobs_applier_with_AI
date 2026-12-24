@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 
 from lxml import html
 from selenium import webdriver
-from selenium.common.exceptions import StaleElementReferenceException, TimeoutException
+from selenium.common.exceptions import ElementClickInterceptedException, StaleElementReferenceException, TimeoutException
 from selenium.webdriver.common.by import By
 from selenium.webdriver.remote.webdriver import WebDriver
 from selenium.webdriver.remote.webelement import WebElement
@@ -161,6 +161,44 @@ def folded_description(browser: WebDriver, body: WebElement) -> bool:
     """, body)
 
 
+ABOUT = '//h2[normalize-space(.)="About the job"]/../..//*[@data-testid="expandable-text-box"]'
+
+
+def expand_linkedin(driver: WebDriver, url: str) -> bool:
+    """一次轮询只尝试展开目标职位的正文。返回 True 后本次导航不再点击。"""
+    def current_body() -> WebElement | None:
+        if not same_search(url, driver.current_url):
+            return None
+        bodies = driver.find_elements(By.XPATH, ABOUT)
+        return bodies[0] if len(bodies) == 1 and bodies[0].is_displayed() else None
+
+    selector = '../descendant::button[@data-testid="expandable-text-button"]'
+    try:
+        body = current_body()
+        if body is None:
+            return False
+        buttons = body.find_elements(By.XPATH, selector)
+        if len(buttons) != 1 or not folded_description(driver, body):
+            return False
+        before_action()
+        # 交互间隔内 LinkedIn 会替换首屏节点，点击前重查身份和控件。
+        inspect_page(driver, "linkedin")
+        if current_body() != body or body.find_elements(By.XPATH, selector) != buttons:
+            return False
+        button = buttons[0]
+        if (button.is_displayed() and button.is_enabled() and not button.get_attribute("formaction")
+                and button.get_attribute("aria-disabled") != "true"
+                and re.fullmatch(r"[.… ]*(?:(?:see |show |read )?more|查看更多|显示更多|顯示更多|展开|展開)",
+                                 button.text.strip(), re.I)
+                and folded_description(driver, body) and same_search(url, driver.current_url)):
+            button.click()
+            return True
+    except (StaleElementReferenceException, ElementClickInterceptedException):
+        # 未命中点击目标。由详情页的同一个等待循环重新定位，不保留失效的元素。
+        return False
+    return False
+
+
 def read_detail(browser: WebDriver, card: Job, url: str) -> Job | None:
     """只读取当前可见详情，旧卡片、加载中或跳转期间的内容都不能用于评分。"""
     key = card.get_platform_data("job_id")
@@ -187,8 +225,7 @@ def read_detail(browser: WebDriver, card: Job, url: str) -> Job | None:
             return None
         jobs = parse_listing(current, browser.page_source)
         job = next((item for item in jobs if item.get_platform_data("job_id") == key), None)
-        bodies = browser.find_elements(By.XPATH,
-            '//h2[normalize-space(.)="About the job"]/../..//*[@data-testid="expandable-text-box"]')
+        bodies = browser.find_elements(By.XPATH, ABOUT)
     if not job or not job.description or len(bodies) != 1 or not bodies[0].is_displayed():
         return None
     if (not card.title or not card.company or job.title != card.title or job.company != card.company
@@ -212,13 +249,19 @@ def detail(driver: WebDriver, task: Task, page: int, card: Job) -> Job | None:
     url = card.link if card.platform == "jobsdb" else address(task.plan, task.keyword, page, key)
     before_action()
     driver.get(url)
+    expanded = False
     previous = None
     stable = 0
 
     def ready(browser: WebDriver) -> Job | None:
-        nonlocal previous, stable
+        nonlocal previous, stable, expanded
         task.check()
         inspect_page(browser, card.platform)
+        if card.platform == "linkedin" and not expanded:
+            expanded = expand_linkedin(browser, url)
+            if expanded:
+                previous, stable = None, 0
+                return None
         try:
             job = read_detail(browser, card, url)
         except (ValueError, StaleElementReferenceException):
@@ -234,6 +277,8 @@ def detail(driver: WebDriver, task: Task, page: int, card: Job) -> Job | None:
         return job if stable >= 3 else None
 
     try:
-        return WebDriverWait(driver, 12).until(ready)
+        # LinkedIn 的加载、重定位和连续三次正文核验共用一个超时预算。
+        timeout = 18 if card.platform == "linkedin" else 12
+        return WebDriverWait(driver, timeout).until(ready)
     except TimeoutException:
         return None

@@ -12,12 +12,12 @@ from urllib.parse import quote
 from selenium import webdriver
 from selenium.webdriver.remote.webelement import WebElement
 
-from checks.check_jobsdb_prepare import fake_matcher
-from checks.panel_smoke import LI, LIST, MATERIALS, RESUME_ID, REVIEW, check_materials, offline_service
-from src.harness import workflow
+from checks.panel_smoke import (
+    LI, LIST, MATERIALS, RESUME_ID, REVIEW, check_materials, create_sample_materials, offline_service,
+)
+from src.harness import application, workflow
+from src.harness.candidate import load_profile
 from src.harness.router import Router
-from src.harness.screen import Fact, Profile
-from src.jobsdb.text_application import job_documents
 from src.panel import pipeline
 from src.panel.browser import read_detail
 from src.panel.config import Plan
@@ -116,28 +116,33 @@ def delayed_page(site: str, failure: str) -> str:
     </script>"""
 
 
-def sample_profile() -> Profile:
-    return Profile(prefer=["Engineering"], avoid=[], facts={
-        "python": Fact(heading="Python applications", detail="Built Python applications.",
-                       short="Python", letter="I built Python applications."),
-        "sql": Fact(heading="SQL pipelines", detail="Maintained SQL pipelines.",
-                    short="SQL", letter="I maintained SQL pipelines."),
-    })
-
-
 def model_reply(stage: str, instruction: str, data: dict, **options: object) -> dict:
     """只替换模型服务，保留 Screen 的真实提取、复核、引文校验和决策。"""
+    facts = load_profile().facts
+    python, sql = facts
     if stage in ("extract", "audit"):
         assert " ".join(data["description"].values()) == FULL
         return dict(role="engineering", preference="wanted", eligibility="clear", barrier=None,
-                    duties=[dict(quote="@1", fact="python", fit="direct"),
-                            dict(quote="@3", fact="sql", fit="direct")],
+                    duties=[dict(quote="@1", fact=python, fit="direct"),
+                            dict(quote="@3", fact=sql, fit="direct")],
                     resume="Software", reason="Python and SQL experience verified")
-    assert data["description"] == FULL
-    if stage == "requirements":
-        return dict(required_skills=["Python"], preferred_skills=[], keywords=["Python", "SQL"])
-    if stage == "select":
-        return dict(focus=["python", "sql"], keywords=["Python", "SQL"])
+    if stage == "letter":
+        assert "correction" not in data, data.get("correction")
+        return dict(
+            opening="I am interested in keeping Python applications responsive when search requests overlap.",
+            examples=[
+                dict(fact=python, experience=facts[python].letter,
+                     connection="I would start with a test that delays an older response until after the "
+                                "latest search completes and checks which results the application displays."),
+                dict(fact=sql, experience=facts[sql].letter,
+                     connection="I would also check whether a repeated pipeline run produces duplicate "
+                                "rows and whether a failed update leaves stale results in the search index."),
+            ],
+            closing="I would welcome a conversation about how your team tests these failure cases and "
+                    "decides when a delayed request should be cancelled.")
+    if stage == "letter_audit":
+        assert set(data["facts"]) == set(facts)
+        return dict(result="approved")
     raise AssertionError(f"不应调用模型阶段 {stage}")
 
 
@@ -150,13 +155,14 @@ def run(driver: webdriver.Chrome, output: Path, site: str, failure: str = "", he
     key = "123" if site == "jobsdb" else "42"
     router = Mock(spec=Router)
     router.ask.side_effect = model_reply
-    matcher = fake_matcher(sample_profile())
-    draft = workspace / "data_folder/harness/jobs" / site / key
+    resume = Path("document_folder/Resume.pdf")
+    original = digest(resume)
+    draft = workspace / "data_folder/harness/jobs" / site / key / "supplied"
     manifest = draft / "manifest.json"
     if site == "jobsdb":
         assert manifest.exists() == (not first_upload)
         previous_digest = digest(manifest) if not first_upload else ""
-    plan = Plan.parse(dict(platform=site, hours=24 if site == "linkedin" else 336,
+    plan = Plan.parse(dict(platform=site, hours=168 if site == "linkedin" else 408,
                            keywords=["AI engineering"], target=1, model="harness", draft=site == "jobsdb",
                            submit=site == "jobsdb", headless=not headed))
     task = Task(plan, pipeline.cycle)
@@ -197,7 +203,7 @@ def run(driver: webdriver.Chrome, output: Path, site: str, failure: str = "", he
             if site == "jobsdb":
                 # 真实站点会将首页规范化，保留日期筛选并移除默认页码。
                 url = target.removesuffix("&page=1")
-                assert url != target and "daterange=14" in url
+                assert url != target and "daterange=31" in url
             markup = LIST if site == "jobsdb" else LI.split("<a href")[0]
             markup += '<button disabled aria-label="Next page">Last page</button>'
             label = "listing"
@@ -250,32 +256,32 @@ def run(driver: webdriver.Chrome, output: Path, site: str, failure: str = "", he
          patch.object(pipeline, "DEFAULT_HISTORY", db.path), \
          patch.object(pipeline.browser, "open_browser", return_value=nullcontext(driver)), \
          patch.object(workflow, "ROOT", workspace), \
-         patch.object(workflow, "Matcher", return_value=matcher), \
-         patch.object(workflow, "ensure_jobsdb_draft", wraps=workflow.ensure_jobsdb_draft) as ensure, \
-         patch.object(workflow, "prepare_job", wraps=workflow.prepare_job) as prepare, \
-         patch("src.panel.apply.job_documents", wraps=job_documents) as documents, \
+         patch.object(application, "ensure_materials", wraps=application.ensure_materials) as ensure, \
+         patch.object(application, "build_letter", wraps=application.build_letter) as prepare, \
+         patch("src.panel.apply.job_documents", wraps=application.job_documents) as documents, \
          patch("src.harness.router.Router", return_value=router), \
          patch.object(Screen, "evaluate", score):
         pipeline.cycle(task)
         capture("final")
-        assert ensure.call_count == documents.call_count == int(site == "jobsdb")
-        assert prepare.call_count == matcher.tailor.call_count == matcher.pdf.call_count == int(first_upload)
+        assert ensure.call_count == documents.call_count == int(site == "jobsdb"), task.snapshot()
+        assert prepare.call_count == int(first_upload)
+        assert digest(resume) == original
         stages = [call.args[0] for call in router.ask.call_args_list]
-        assert stages == ["extract", "audit"] + (["requirements", "select"] if first_upload else []), stages
+        assert stages == ["extract", "audit"] + (["letter", "letter_audit"] if first_upload else []), stages
         assert scored == [FULL] and folded_checks == 3
         saved = db.get(site, key)
         assert saved and saved.description == FULL
         steps = []
         materials = {"uploads": 0}
         if site == "jobsdb":
-            if not first_upload:
-                # 即使缓存可用，仍须回读同一份主简历并检查其内容是否改变。
-                matcher.call.assert_called_once_with("get_resume", resume_id="master")
+            # 复用时仍须校验原件和清单，禁止重写简历。
+            assert documents.call_args.args[1] == "Software"
             assert manifest.is_file() and (first_upload or digest(manifest) == previous_digest)
-            resume = draft / "CV.pdf"
+            assert json.loads(manifest.read_text(encoding="utf8"))["binding"]["pdf"] == original
+            assert not list(draft.glob("*.pdf"))
             letter = (draft / "Cover-Letter.txt").read_text(encoding="utf-8")
             assert "Engineer position at Example" in letter
-            for fact in sample_profile().facts.values():
+            for fact in load_profile().facts.values():
                 assert fact.letter in letter
             steps, redraws, rendered = driver.execute_script("return [steps,redraws,profileRendered]")
             expected = ["apply", "apply/role-requirements"]
@@ -285,7 +291,7 @@ def run(driver: webdriver.Chrome, output: Path, site: str, failure: str = "", he
                 expected_review = letter
                 assert rendered and redraws == 1
                 if failure == "truncated":
-                    expected_review = letter.removesuffix("Test Applicant")
+                    expected_review = letter.removesuffix("Demo Applicant")
                     assert expected_review != letter
                 else:
                     expected.append("apply/success")
@@ -333,11 +339,7 @@ def main() -> None:
     with TemporaryDirectory(dir="log") as folder, webdriver.Chrome(
             service=offline_service(), options=options) as driver:
         root = Path(folder).resolve()
-        (root / "env").mkdir()
-        (root / "env/harness_profile.json").write_text(sample_profile().model_dump_json(), encoding="utf-8")
-        (output / "workspace/env").mkdir(parents=True)
-        (output / "workspace/env/matcher_id.txt").write_text("master", encoding="utf-8")
-        (root / "env/panel_answers.json").write_text('{"Available for interview?":"Yes"}', encoding="utf-8")
+        create_sample_materials(root)
         previous = Path.cwd()
         try:
             os.chdir(root)

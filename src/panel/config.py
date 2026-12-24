@@ -1,7 +1,7 @@
 """面板和执行器共用的参数白名单。"""
 from dataclasses import dataclass
 
-HOURS = {"jobsdb": (24, 72, 168, 336, 744), "linkedin": (1, 24, 168, 336, 720)}
+HOURS = {"jobsdb": (24, 72, 168, 336, 408, 744), "linkedin": (1, 24, 168, 336, 720)}
 MODELS = {
     "harness": ("openrouter", "DeepSeek Flash + Pro", "OpenRouter · 双轮复核"),
     "deepseek": ("deepseek", "deepseek-flash", "DeepSeek Flash · 官方"),

@@ -38,12 +38,12 @@ software engineering</textarea>
           <p id="tip"></p>
           <div class="row">
             <label>发布时间<select id="hours"></select></label>
-            <label>目标数量<input id="target" type="number" min="1" max="50" value="30" required></label>
+            <label>目标数量<input id="target" type="number" min="1" max="50" value="5" required></label>
           </div>
           <label>筛选模型<select id="model"></select></label>
           <p class="hint" id="policy"></p>
           <label class="switch" id="draftBox"><input type="checkbox" id="draft"><b>匹配后生成草稿</b><span>仅保存在本机</span></label>
-          <p class="hint" id="draftInfo" hidden>需启动 Resume Matcher。JobsDB 生成定制 CV 和纯文本求职信。LinkedIn 仅在正文明确要求时附信。草稿不会上传或提交。</p>
+          <p class="hint" id="draftInfo" hidden>按岗位选择已有 PDF，生成并复核纯文本求职信。草稿不会上传或提交。</p>
           <label>浏览器模式<select id="mode">
             <option value="headed">有头 · 显示专用 Chrome，可能切换焦点</option>
             <option value="headless">无头 · 不显示浏览器窗口</option>
@@ -60,14 +60,14 @@ software engineering</textarea>
         <div class="overview">
           <div class="gauge">
             <svg viewBox="0 0 116 116" aria-hidden="true"><circle cx="58" cy="58" r="52"/><circle id="arc" cx="58" cy="58" r="52" pathLength="100" stroke-dasharray="0 100"/></svg>
-            <div><strong id="number">0</strong><span id="goal">/ 30</span><small id="unit">已提交</small></div>
+            <div><strong id="number">0</strong><span id="goal">/ 5</span><small id="unit">已提交</small></div>
           </div>
           <div class="details"><small>当前关键词</small><h3 id="current">等待任务启动</h3><div id="summary"></div></div>
         </div>
         <div class="stats">
           <div>找到 <b id="found">0</b></div><div>已检查 <b id="scanned">0</b></div>
           <div>匹配 <b id="matched">0</b></div><div>跳过 <b id="skipped">0</b></div>
-          <div>待核对 <b id="review">0</b></div>
+          <div>其中待核对 <b id="review">0</b></div>
         </div>
         <p id="scores" hidden></p>
         <p id="result" role="status" hidden></p>

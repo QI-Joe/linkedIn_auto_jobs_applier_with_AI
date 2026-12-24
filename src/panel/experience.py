@@ -1,13 +1,9 @@
 """履历证据和时间计算。只让模型判断关联性，数字由本机计算。"""
 from dataclasses import dataclass
 from datetime import date
-import json
-from pathlib import Path
 import re
 
-from src.panel.answers import duration_choice
 from src.preparation.matching import contains
-from src.preparation.materials import digest
 
 
 @dataclass(frozen=True)
@@ -40,6 +36,8 @@ def safe(value: object) -> str:
 
 
 def period(value: str, today: date) -> frozenset[int]:
+    if not isinstance(value, str):
+        return frozenset()
     match = re.fullmatch(r"(\d{1,2})/(\d{4})\s*[-–]\s*(?:(\d{1,2})/(\d{4})|now|present|current)",
                          value.strip(), re.I)
     if not match:
@@ -83,42 +81,66 @@ def build_records(profile: dict, today: date) -> list[Record]:
     return rows
 
 
-def supplement(path: Path) -> dict:
-    """单独维护从 PDF 摘出的增量。原文件换版时失效，避免沿用旧雇主。"""
-    if not path.is_file():
-        return {}
-    data = json.loads(path.read_text(encoding="utf-8-sig"))
-    from src.utils.strings import DOCUMENT_STYLE
-    source = Path("document_folder") / (DOCUMENT_STYLE["A"][0] + ".pdf")
-    if not source.is_file() or data.get("source_sha256") != digest(source):
-        return {}
-    return data
+# 同一职业的职位名和领域名共用工龄。宽泛 AI 仍可包含研究与建模经历。
+ROLE_ALIASES = {
+    "ai engineering": ("ai engineer", "ai engineering", "artificial intelligence engineer",
+                       "artificial intelligence engineering", "人工智能工程师", "人工智能工程師", "ai工程师", "ai工程師"),
+    "software engineering": ("software engineer", "software engineering", "software developer",
+                             "software development", "software development engineer", "sde",
+                             "software development role", "a software development role", "软件工程师", "軟件工程師"),
+    "backend engineering": ("backend engineer", "backend engineering", "back-end engineer",
+                            "backend developer", "back-end developer", "back end developer", "backend development"),
+    "systems engineering": ("systems engineer", "systems engineering"),
+    "software implementation": ("software implementation", "software implementation engineer"),
+    "ai": ("ai", "artificial intelligence", "人工智能"),
+    "machine learning": ("ml", "machine learning"),
+}
+TOPIC_BY_ALIAS = {alias: topic for topic, aliases in ROLE_ALIASES.items() for alias in aliases}
+
+
+def canonical_topic(value: str) -> str:
+    """只合并等价名称，保留特定行业、工具和其他限定语。"""
+    value = " ".join(value.casefold().split()).removesuffix(" (programming language)")
+    value = value.replace("artificial intelligence (ai)", "ai").replace("machine learning (ml)", "machine learning")
+    return TOPIC_BY_ALIAS.get(value, value)
 
 
 def experience_request(question: str) -> Request | None:
-    text = " ".join(question.casefold().split()).strip(" *?？.")
+    text = " ".join(question.casefold().split()).strip(" *?？.").replace("‑", "-")
+    chinese = re.fullmatch(r"[您你]有(?:多少|几|幾)年(.+?)(?:的)?(?:相关|相關)?(?:经验|經驗)", text)
+    if chinese and chinese[1] in TOPIC_BY_ALIAS:
+        return Request(canonical_topic(chinese[1]), "general", None)
     match = re.fullmatch(
-        r"how many years['’]?(?: of)? (.+?) do you (?:currently )?have(?: (?:with|in|using) (.+))?"
-        r"|do you have (?:at least )?(\d{1,2})\+? years of (.+?)(?: (?:with|in|using) (.+))?", text)
+        r"(?:how many years['’]?|do you (?:currently )?have (?:at least )?(\d{1,2})\+? years?['’]?)"
+        r"(?: of)? (.+)", text)
     if not match:
         return None
-    part = match[1] or match[4]
-    if not re.search(r"\bexperience$", part):
+    # 两站分别会把领域放在 experience 前，或 as a / with 后。
+    body = re.sub(r"\bdo you (?:currently )?have\b", "", match[2], count=1)
+    parts = re.split(r"\bexperience\b", body)
+    if len(parts) != 2:
         return None
-    topic = match[2] or match[5] or part.removesuffix("experience").strip()
-    scope = "general"
-    for label, kind in [("full-time", "full-time"), ("full time", "full-time"),
-                        ("professional", "professional"), ("work", "work")]:
-        if part.startswith(label + " ") or topic.startswith(label + " "):
-            scope = kind
-            topic = topic.removeprefix(label + " ")
-            break
-    topic = topic.removesuffix(" (programming language)")
-    if not topic or not re.fullmatch(r"[\w +#()./-]{1,80}", topic):
+    before, after = (part.strip() for part in parts)
+    if after:
+        subject = re.fullmatch(r"(?:as (?:an? )?|in |with |using )(.+)", after)
+        if not subject:
+            return None
+        after = subject[1]
+    body = " ".join(filter(None, (before, after)))
+    # “work experience as a full-time SDE” 必须采用更严格的全职范围。
+    body = body.replace("full time ", "full-time ")
+    qualifiers = set()
+    words = body.split()
+    while words and words[0] in {"work", "professional", "full-time"}:
+        qualifiers.add(words.pop(0))
+    if words and words[-1] == "work":
+        qualifiers.add(words.pop())
+    scope = next((key for key in ("full-time", "professional", "work") if key in qualifiers), "general")
+    body = " ".join(words)
+    topic = canonical_topic(body)
+    if not re.fullmatch(r"[\w +#()./-]{1,80}", topic):
         return None
-    topic = {"artificial intelligence (ai)": "ai", "artificial intelligence": "ai",
-             "machine learning (ml)": "machine learning", "ml": "machine learning"}.get(topic, topic)
-    return Request(topic, scope, int(match[3]) if match[3] else None)
+    return Request(topic, scope, int(match[1]) if match[1] else None)
 
 
 # 对宽领域允许职责证据。具体工具必须在所选经历中出现，不能从相邻技术外推。
@@ -151,7 +173,7 @@ def corroborated(request: Request, row: Record) -> bool:
     if topic in {"engineering", "software engineering"}:
         if contains(row.position, "software engineer"):
             return True
-        return topic == "engineering" and contains(row.position, "engineer")
+        return topic == "engineering" and any(contains(row.position, t) for t in ("engineer", "engineering"))
     if topic not in {"ai", "machine learning"}:
         return False
     # 仅调用模型接口可以证明 AI 应用经验，不能自动算作机器学习训练。
@@ -174,6 +196,26 @@ def select_months(request: Request, rows: list[Record], selected: object) -> int
         seen.add(i)
         months.update(rows[i].months)
     return len(months)
+
+
+def duration_choice(months: int, options: list[str]) -> str | None:
+    if months <= 0:
+        return None
+    years = months // 12
+    supported = []
+    for option in options:
+        label = option.casefold().strip()
+        if years == 0 and label in {"less than 1 year", "less than a year", "< 1 year", "under 1 year"}:
+            return option
+        match = re.fullmatch(r"(\d+)(?:\s*(?:[-–]|to)\s*(\d+)|(\+))? years?", label)
+        if match:
+            low = int(match[1])
+            if low <= years and (match[3] or years <= int(match[2] or low)):
+                supported.append((low, option))
+        above = re.fullmatch(r"more than (\d+) years?", label)
+        if above and months > int(above[1]) * 12:
+            supported.append((int(above[1]), option))
+    return max(supported)[1] if supported else None
 
 
 def duration_answer(request: Request, months: int, kind: str, options: list[str]) -> str | None:

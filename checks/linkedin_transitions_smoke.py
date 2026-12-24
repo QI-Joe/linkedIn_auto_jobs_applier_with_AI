@@ -74,7 +74,7 @@ function proceed() {
         return;
     }
     if (mode === 'stuck') return;
-    if (mode === 'complete' || mode === 'groups' || mode.startsWith('rollback')) group(1);
+    if (mode === 'complete' || mode === 'groups' || mode === 'remount' || mode.startsWith('rollback')) group(1);
     else last();
 }
 function group(i) {
@@ -84,6 +84,12 @@ function group(i) {
          '<input name="lang" type="radio" id="y"><label for="y">Yes</label>' +
          '<input name="lang" type="radio" id="n"><label for="n">No</label></div>' +
          '<button onclick="nextGroup(' + i + ')">Next</button>');
+    if (i === 1 && mode === 'remount') {
+        document.getElementById('y').onchange = () => {
+            const group = main.querySelector('[role=radiogroup]');
+            group.replaceWith(group.cloneNode(true));
+        };
+    }
     if (i === 1 && mode.startsWith('rollback')) {
         document.getElementById('y').onchange = () => {
             let next = main.querySelector('button');
@@ -130,7 +136,7 @@ function finish(){
 </script>
 """
 
-EXPECTED = {"complete": "SUCCESS", "replace": "SUCCESS", "delay": "SUCCESS", "groups": "SUCCESS",
+EXPECTED = {"remount": "SUCCESS", "complete": "SUCCESS", "replace": "SUCCESS", "delay": "SUCCESS", "groups": "SUCCESS",
             "rollback": "NEEDS_REVIEW", "rollback-replace": "NEEDS_REVIEW",
             "invalid": "NEEDS_REVIEW", "stuck": "NEEDS_REVIEW", "decline": "NEEDS_REVIEW", "unknown": "UNKNOWN"}
 
@@ -195,7 +201,7 @@ def run_case(driver: webdriver.Chrome, root: Path, case: str, output: Path) -> N
     print(case, result, status, actions, trace.reason, flush=True)
     assert result == EXPECTED[case], record_data
     assert len(actions) == len(set(actions)) and uploads == 1
-    if case in {"unknown", "complete", "replace", "delay", "groups"}:
+    if case in {"unknown", "remount", "complete", "replace", "delay", "groups"}:
         assert sends == 1 and not history.reserve("linkedin", "42", 10)
         assert status == ("UnknownSubmission" if case == "unknown" else "Applied")
     elif case.startswith("rollback"):
@@ -220,7 +226,7 @@ def main() -> None:
     output.mkdir(parents=True)
     print(output, flush=True)
     cases = sys.argv[1:] or ["complete", "complete", "invalid", "stuck", "decline", "unknown",
-                             "rollback", "rollback-replace"]
+                             "remount", "rollback", "rollback-replace"]
     with webdriver.Chrome(service=_resolve_chrome_service(), options=options) as driver:
         for i, case in enumerate(cases, 1):
             if case not in EXPECTED:

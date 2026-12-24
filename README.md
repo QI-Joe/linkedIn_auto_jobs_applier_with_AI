@@ -1,8 +1,6 @@
 # JobsDB 与 LinkedIn 申请工具 V1
 
-**2026-12-23 最新工作台** · [JobsDB 三模式与完整申请验收](markdown/2026-12-23-jobsdb-full.md) · [用 Python 理解 Harness](markdown/2026-12-23-harness-guide.md) · [新电脑安装与 Resume Matcher 接入](markdown/2026-12-23-matcher-setup.md)。完整模式在同一轮双轮复核后准备并核实材料，旧版先生成再启动申请的说明已更新。真实站点提交尚未验证。
-
-**2026-12-23 · [JobsDB 缺文件修复与文本框验收](markdown/2026-12-23-jobsdb-text.md)**。工作台改用每个职位单独生成的两页 CV 和纯文本求职信。已用本地模拟验证，尚无新版真实提交回执。请先核对[平台使用限制](https://hk.jobsdb.com/terms)。
+**2026-12-24 工作台** · [主 YAML、原版 PDF、求职信和加新版本](markdown/2026-12-24-resumes.md)。LinkedIn 和 JobsDB 共用 `env/plain_text_resume.yaml`，按岗位选用本人提供的 PDF，只定制求职信。两站均已获得真实回执。请先核对[平台使用限制](https://hk.jobsdb.com/terms)。
 
 本地开发分支 `feat/hk-application-harness` 见[双轮筛选、材料生成和跨设备合并](markdown/2026-12-23-hk-harness.md)。在 Windows 启动 `.\Start-Panel.cmd --no-open`，访问 [工作台](http://127.0.0.1:8765/)。新模式可生成本机草稿，不上传附件或提交申请。旧版入口的条件单独列在下方。
 
@@ -24,7 +22,7 @@ $py = ".\.venv\Scripts\python.exe"
 & $py -X utf8 -m unittest discover -s checks -p "check_*.py"
 ```
 
-仓库不附带可用的私人材料和登录会话。仅安装 `requirement.txt` 可运行基础离线功能。工作台 JobsDB 的材料来自本机 Resume Matcher 和核实过的经历段落。旧版 `--platform jobsdb` 另需 Windows 桌面版 Word 和经核验的 `lib_resume_builder_AIHawk`。
+仓库不附带可用的私人材料和登录会话。仅安装 `requirement.txt` 可运行基础离线功能。工作台 JobsDB 的材料来自主 YAML 和 document_folder 内本人提供的 PDF。旧版 `--platform jobsdb` 另需 Windows 桌面版 Word 和经核验的 `lib_resume_builder_AIHawk`。
 
 ## 准备最小输入
 

@@ -30,6 +30,8 @@ class PanelFollowupTests(TestCase):
         card.description = "Manage a team of ten people and deliver software."
         self.assertTrue(local_reason(card))
         card.title = "AI Engineering Manager"
+        self.assertFalse(local_reason(card))
+        card.title = "HR Manager"
         self.assertTrue(local_reason(card))
 
     def test_language_risk_visible(self) -> None:
@@ -42,15 +44,18 @@ class PanelFollowupTests(TestCase):
 
     def test_enrollment_is_explicit(self) -> None:
         with TemporaryDirectory() as tmp:
-            path = Path(tmp) / "profile.json"
+            path = Path(tmp) / "plain_text_resume.yaml"
+            facts = "projects: [{description: Built an event pipeline for service monitoring}]\n"
+            path.write_text(facts)
             base = screening_prompt(path)
-            path.write_text('{"postgraduate_enrolled":true,"name":"private name"}')
+            path.write_text(facts + "postgraduate_enrolled: true\nname: private name")
             prompt = screening_prompt(path)
             self.assertIn("currently enrolled", prompt)
+            self.assertIn("event pipeline", prompt)
             self.assertNotIn("private name", prompt)
-            path.write_text('{"postgraduate_enrolled":false}')
+            path.write_text(facts + "postgraduate_enrolled: false")
             self.assertEqual(screening_prompt(path), base)
-            path.write_text('{"postgraduate_enrolled":"true"}')
+            path.write_text(facts + 'postgraduate_enrolled: "true"')
             with self.assertRaises(ValueError):
                 screening_prompt(path)
 
@@ -92,7 +97,8 @@ class PanelFollowupTests(TestCase):
 
     def test_followup_does_not_submit_or_follow_untrusted_urls(self) -> None:
         with TemporaryDirectory() as tmp, patch.object(pipeline.browser, "detail") as detail, \
-                patch("src.harness.workflow.ensure_jobsdb_draft", return_value="reused"), \
+                patch("src.panel.pipeline.select_resume", return_value=("AI", "sample")), \
+                patch("src.harness.application.ensure_materials", return_value="reused"), \
                 patch.object(pipeline.browser, "inspect_page"), patch("src.panel.apply.send") as send:
             task = Task(Plan.parse(FULL_PLAN), pipeline.cycle)
             task.audit_path = Path(tmp) / "audit.jsonl"

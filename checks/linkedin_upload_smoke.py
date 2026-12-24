@@ -7,6 +7,7 @@ from urllib.parse import quote
 from pypdf import PdfWriter
 from selenium import webdriver
 from selenium.webdriver.common.by import By
+from selenium.webdriver.remote.webelement import WebElement
 
 from src.linkedin.questions import complete_step
 from src.linkedin.review import Package, ReviewTrace, review
@@ -64,7 +65,8 @@ function preview() {
 """
 
 
-def verify(driver: webdriver.Chrome, folder: Path, confirmed: bool, *, cached: bool = False) -> None:
+def verify(driver: webdriver.Chrome, folder: Path, confirmed: bool, *, cached: bool = False,
+           single: bool = False) -> None:
     folder.mkdir()
     history = JobHistory(folder / "history.sqlite3")
     source = folder / "Example.pdf"
@@ -76,12 +78,24 @@ def verify(driver: webdriver.Chrome, folder: Path, confirmed: bool, *, cached: b
     history.save([job], "browser-detail")
     package = Package(job, source, digest(source))
     page = PAGE
+    if single:
+        # 同一张临时卡片可直接提交；确认期间若被替换，即使仍叫 Resume.pdf 也不能继续。
+        page = page.replace("this.remove(); contact()", "this.remove(); resume(false)")
+        page = page.replace('onclick="questions()"', 'onclick="finishNow()"')
+        page = page.replace(">Next</button>", ">Submit application</button>")
+        page = page.replace("</script>", "function finishNow(){sends++; step('<h3>Your application was sent</h3>')}</script>")
     if cached:
         page = page.replace("resume(false)", "resume(true)").replace(
             "<p>Resume.pdf</p><input", '<p>Resume.pdf</p><a href="/ambry/demo">Download</a><input')
     load = driver.get
     messages: list[str] = []
-    trace = ReviewTrace(report=messages.append)
+    def confirm() -> bool:
+        if single and not confirmed:
+            driver.execute_script("const e = document.querySelector('input:checked').parentElement;"
+                                  "e.replaceWith(e.cloneNode(true))")
+        return True
+
+    trace = ReviewTrace(report=messages.append, confirm=confirm)
     with patch.object(driver, "get", lambda url: load("data:text/html," + quote(page))), \
             patch.object(type(driver), "current_url", new_callable=PropertyMock, return_value=job.link), \
             patch("src.linkedin.resume_cache.remote_digest", return_value=package.checksum) as download:
@@ -92,10 +106,67 @@ def verify(driver: webdriver.Chrome, folder: Path, confirmed: bool, *, cached: b
     counts = driver.execute_script("return [uploads,sends,original===HTMLInputElement.prototype.click]")
     assert counts == [int(not cached), int(confirmed), True], counts
     assert not driver.find_elements(By.CSS_SELECTOR, 'input[type=file]')
+    if single:
+        assert confirmed or "审阅页有变化" in trace.reason, messages
+        return
     assert len([m for m in messages if "点击 Next" in m]) == 2 + int(confirmed), messages
     if not confirmed:
         assert "雇主问题页" in trace.reason, messages
     print(result, messages)
+
+
+def verify_persistent_cache(driver: webdriver.Chrome, folder: Path) -> None:
+    """首次保存后重开岗位，第二次只读缓存。模拟同名简历切换时整个卡片被替换。"""
+    from src.linkedin.resume_cache import SETTINGS
+
+    folder.mkdir()
+    history = JobHistory(folder / "history.sqlite3")
+    source = folder / "Agent.pdf"
+    writer = PdfWriter()
+    writer.add_blank_page(width=300, height=500)
+    writer.write(source)
+    job = Job("Engineer", "Example", "HK", "https://www.linkedin.com/jobs/view/43/",
+              "Easy Apply", platform_specific_data={"job_id": "43"})
+    history.save([job], "browser-detail")
+    package = Package(job, source, digest(source))
+    stored = "<button><span>Show options for Resume.pdf</span></button>"
+    settings = (stored + '<label role="button" for="resume">Upload resume</label>'
+                + '<input hidden id="resume" type="file" accept="application/pdf" '
+                + """onchange="this.insertAdjacentHTML('afterend','""" + stored + """')">""")
+    old = '<div><p>Resume.pdf</p><a href="/ambry/old">Download</a><input name="cv" type="radio" checked></div>'
+    new = ('<div><p>Resume.pdf</p><a href="/ambry/new">Download</a><input name="cv" type="radio" '
+           'onchange="this.replaceWith(this.cloneNode(true))"></div>')
+    load = driver.get
+    visits = []
+
+    def navigate(url: str) -> None:
+        visits.append(url)
+        if url == SETTINGS:
+            load("data:text/html," + quote(settings))
+            return
+        cards = old + (new if SETTINGS in visits else "")
+        content = PAGE[:PAGE.index("function resume(uploaded)")] + """
+          function resume(){step('<h3>Resume</h3>'+""" + repr(cards) + """+
+             '<button>Upload resume</button><button onclick="preview()">Review</button>');}
+        """ + PAGE[PAGE.index("function preview()"):]
+        load("data:text/html," + quote("<title>Engineer</title>" + content))
+
+    def refresh() -> None:
+        assert driver.find_element(By.CSS_SELECTOR, 'input[type=file]').get_attribute("value").endswith("Resume.pdf")
+        load("data:text/html," + quote(stored * 2))
+
+    def remote(browser: webdriver.Chrome, row: WebElement) -> str:
+        return package.checksum if "new" in row.find_element(By.TAG_NAME, "a").get_attribute("href") else "old"
+
+    messages: list[str] = []
+    trace = ReviewTrace(report=messages.append, confirm=lambda: True, persist_resume=True)
+    with patch.object(driver, "get", navigate), patch.object(driver, "refresh", refresh), \
+            patch.object(type(driver), "current_url", new_callable=PropertyMock, side_effect=lambda: visits[-1]), \
+            patch("src.linkedin.resume_cache.remote_digest", side_effect=remote):
+        result = review(driver, history, package, True, 5, trace=trace)
+        assert result == "SUCCESS", (result, messages)
+        assert visits == [job.link, SETTINGS, job.link]
+        assert driver.execute_script("return [uploads,sends]") == [0, 1]
 
 
 def verify_additional_fields(driver: webdriver.Chrome, root: Path) -> None:
@@ -115,6 +186,20 @@ def verify_additional_fields(driver: webdriver.Chrome, root: Path) -> None:
     assert complete_step(box, {"Describe a project": "Built a data pipeline."}, False, resolver)
     fields = box.find_elements(By.CSS_SELECTOR, "input,textarea")
     assert [f.get_attribute("value") for f in fields] == ["31000", "19000", "Built a data pipeline."]
+    # 逐键输入时站点可能每隔几十个字符吞掉一个。长文本需单次插入，并保留完整的段落。
+    from src.linkedin.questions import Question
+    driver.execute_script("""
+        const box=arguments[0];
+        box.addEventListener('beforeinput', e => {
+            if(e.data && e.data.length === 1) e.preventDefault();
+        });
+    """, fields[2])
+    letter = "Dear team,\n\n" + "I built an example service. " * 32 + "\n\nBest regards"
+    question = Question("Cover letter", "textarea", fields[2], [], [])
+    # Chrome 可为一次多段插入派发多次 input，以实际浏览器命令次数和全文回读为准。
+    with patch.object(driver, "execute_cdp_cmd", wraps=driver.execute_cdp_cmd) as command:
+        assert question.write(letter) and question.matches(letter)
+        command.assert_called_once_with("Input.insertText", {"text": letter})
     fields[1].clear()
     fields[1].send_keys("Prefer not to say")
     previous = scraper.step_key(box, label)
@@ -264,11 +349,13 @@ def main() -> None:
         options.add_argument(flag)
     with TemporaryDirectory() as temp, webdriver.Chrome(
             service=_resolve_chrome_service(), options=options) as driver:
+        verify_persistent_cache(driver, Path(temp) / "persist")
         verify_receipts(driver)
         verify_mixed_forms(driver)
         verify_additional_fields(driver, Path(temp))
         for confirmed in (False, True):
             verify(driver, Path(temp) / str(confirmed), confirmed)
+            verify(driver, Path(temp) / ("single-" + str(confirmed)), confirmed, single=True)
         verify(driver, Path(temp) / "saved", True, cached=True)
         driver.get("data:text/html," + quote(PAGE.replace("input.click();", "input.click(); input.cloneNode().click();")))
         driver.execute_script("resume(false)")

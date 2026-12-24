@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import time
 
 import requests
 import yaml
@@ -90,13 +91,37 @@ class Budget:
                     tokens=tokens or 0, limit_usd=LIMIT/NANO)
 
 
+class ServiceFailure(RuntimeError):
+    """只带可公开的状态码或固定类别，不保存服务响应。"""
+
+
+class TemporaryFailure(ServiceFailure):
+    """可安全重试的一次模型请求，不适用于外部投递。"""
+
+
+class InvalidReply(TemporaryFailure):
+    """模型输出被截断或格式不完整。"""
+
+
 class Router:
-    def __init__(self, budget: Budget | None = None) -> None:
+    def __init__(self, budget: Budget | None = None, *, retries: int = 0) -> None:
+        self.retries = retries
         self.budget = budget or Budget()
         self.key = api_key()
 
     def ask(self, stage: str, instruction: str, data: dict, *, model: str = FLASH,
             tokens: int = 1100) -> dict:
+        # 每次请求单独预占，重试只包住模型调用，绝不包含上传或提交。
+        for attempt in range(self.retries + 1):
+            try:
+                return self._request(stage, instruction, data, model, tokens)
+            except TemporaryFailure:
+                if attempt == self.retries:
+                    raise
+                time.sleep(1 + attempt)
+        raise ValueError("模型重试次数须非负")
+
+    def _request(self, stage: str, instruction: str, data: dict, model: str, tokens: int) -> dict:
         prompt, completion = PRICES[model]
         body = json.dumps(data, ensure_ascii=False)
         size = len((instruction + body).encode("utf-8"))
@@ -111,24 +136,31 @@ class Router:
             response = requests.post("https://openrouter.ai/api/v1/chat/completions",
                                      headers={"Authorization": "Bearer " + self.key}, json=payload,
                                      timeout=(10, 75), allow_redirects=False)
-        except requests.RequestException:
-            raise RuntimeError("OpenRouter 连接失败，已保留本次预算") from None
-        if response.status_code != 200:
-            raise RuntimeError(f"OpenRouter HTTP {response.status_code}，已保留本次预算")
+        except requests.RequestException as exc:
+            raise TemporaryFailure(f"OpenRouter {stage} 连接异常（{type(exc).__name__}），已保留预占") from None
+        code = response.status_code
+        if code != 200:
+            failure = TemporaryFailure if code in {408, 429} or 500 <= code < 600 else ServiceFailure
+            raise failure(f"OpenRouter {stage} HTTP {code}，已保留预占")
         try:
             result = response.json()
         except ValueError:
-            raise RuntimeError("OpenRouter 响应不可读，已保留本次预算") from None
+            raise TemporaryFailure(f"OpenRouter {stage} 响应不可读，已保留预占") from None
         if not isinstance(result, dict) or not isinstance(result.get("usage"), dict):
-            raise RuntimeError("OpenRouter 无用量数据，已保留本次预算")
+            error = result.get("error") if isinstance(result, dict) else None
+            embedded = error.get("code") if isinstance(error, dict) else None
+            if isinstance(embedded, int) and (embedded in (408, 429) or 500 <= embedded < 600):
+                raise TemporaryFailure(f"OpenRouter {stage} 服务错误 {embedded}，已保留预占")
+            raise ServiceFailure(f"OpenRouter {stage} 无用量数据，已保留预占")
         self.budget.settle(row, result["usage"])
         choices = result.get("choices")
-        if not choices or choices[0].get("finish_reason") != "stop":
-            raise ValueError("模型回答中断，不能作出决定")
+        if (not isinstance(choices, list) or not choices or not isinstance(choices[0], dict)
+                or choices[0].get("finish_reason") != "stop"):
+            raise InvalidReply(f"OpenRouter {stage} 输出中断")
         try:
             output = json.loads(choices[0]["message"]["content"])
         except (KeyError, ValueError, TypeError):
-            raise ValueError("模型未提供 JSON 对象") from None
+            raise InvalidReply(f"OpenRouter {stage} 未提供 JSON 对象") from None
         if not isinstance(output, dict):
-            raise ValueError("模型未提供 JSON 对象")
+            raise InvalidReply(f"OpenRouter {stage} 未提供 JSON 对象")
         return output

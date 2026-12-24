@@ -1,14 +1,16 @@
 """只复用可追溯到本机文件的 JobsDB 简历。网站不会主动去重。"""
 from collections import Counter
 from collections.abc import Callable
+import json
 from pathlib import Path
 import re
 
-from selenium.common.exceptions import TimeoutException
+from selenium.common.exceptions import TimeoutException, StaleElementReferenceException, NoSuchElementException
 from selenium.webdriver.common.by import By
 from selenium.webdriver.remote.webdriver import WebDriver
 from selenium.webdriver.support.ui import WebDriverWait
 
+from src.jobsdb.resume_verification import verify_pdf
 from src.preparation.attachments import CacheConflict, UploadRecord, resume_name
 from src.preparation.materials import digest
 from src.utils.interaction import before_action
@@ -51,16 +53,59 @@ def select_or_upload(driver: WebDriver, source: Path, upload: Callable[[], None]
     if source.name != name:
         raise CacheConflict("简历外发文件名未规范化")
     record = UploadRecord("jobsdb", source, root)
-    rows = resume_rows(driver, name)
+    # 站点可先显示旧的默认项。一个 UUID 不得重复登记给另一份 PDF。
+    occupied = set()
+    for entry in record.path.parent.glob("*.json"):
+        if entry != record.path:
+            other = json.loads(entry.read_text(encoding="utf8")).get("document_id")
+            if other:
+                occupied.add(other)
+    transient = (CacheConflict, StaleElementReferenceException, NoSuchElementException)
+    previous: set[str] | None = None
+
+    def stable(browser: WebDriver) -> tuple[dict[str, tuple]] | None:
+        # 等账号列表连续两次一致，避免把延迟出现的旧文件误认成本次上传。
+        nonlocal previous
+        try:
+            current = resume_rows(browser, name)
+        except transient:
+            previous = None
+            return None
+        if previous == current.keys():
+            return (current,)
+        previous = set(current)
+        return None
+
+    try:
+        rows, = WebDriverWait(driver, 10).until(stable)
+    except TimeoutException:
+        raise CacheConflict("站内简历列表尚未稳定，未上传") from None
     key = record.identifier()
+    if not key and record.path.exists() and source.name == "Resume.pdf":
+        # 上次上传成功但未捕捉到编号时，只检查未绑定的同名文件。禁止再次上传。
+        for candidate in rows.keys() - occupied:
+            if verify_pdf(driver, candidate, source):
+                record.confirm(candidate)
+                key = candidate
+                rows = resume_rows(driver, name)
+                break
+        if not key:
+            raise CacheConflict("上次上传未确认，未找到内容一致的站内 PDF，已阻止重复上传")
     if key:
+        if key in occupied:
+            raise CacheConflict("同一站内编号关联多个本地版本，请下载原件核实后修正缓存")
         if key not in rows:
-            raise CacheConflict("未找到已登记的简历版本，已阻止重复上传")
+            # 附件页先渲染上传按钮，随后才加载账号已有简历。这里只等待原编号。
+            try:
+                rows = WebDriverWait(driver, 10, ignored_exceptions=transient).until(
+                    lambda d: current if key in (current := resume_rows(d, name)) else False)
+            except TimeoutException:
+                raise CacheConflict("未找到已登记的简历版本，已阻止重复上传") from None
         label, radio = rows[key]
         if not radio.is_selected():
             before_action()
             label.click()
-        WebDriverWait(driver, 8).until(lambda d: selected_id(d, name) == key)
+        WebDriverWait(driver, 8, ignored_exceptions=transient).until(lambda d: selected_id(d, name) == key)
         return key
     if cache_only:
         raise CacheConflict("站内未找到唯一可核验的简历，未上传")
@@ -70,17 +115,19 @@ def select_or_upload(driver: WebDriver, source: Path, upload: Callable[[], None]
     # 仅绑定刚刚增加且被选中的文件。之前已存在的同名文件不能用作本次上传凭据。
     def uploaded(browser: WebDriver) -> str:
         current = resume_rows(browser, name)
-        added = current.keys() - rows.keys()
+        added = current.keys() - rows.keys() - occupied
         if len(added) == 1 and rows.keys() <= current.keys():
             candidate = next(iter(added))
-            if current[candidate][1].is_selected() and sum(r.is_selected() for _, r in current.values()) == 1:
+            if current[candidate][1].is_selected() and selected_id(browser, name) == candidate:
                 return candidate
         return ""
 
     try:
-        key = WebDriverWait(driver, 12).until(uploaded)
+        key = WebDriverWait(driver, 20, ignored_exceptions=transient).until(uploaded)
     except TimeoutException:
         raise CacheConflict("已尝试上传 Resume.pdf，但没有确认新文件编号，已阻止重复上传") from None
+    if key in occupied:
+        raise CacheConflict("上传后取得的编号已对应其他版本，未登记")
     record.confirm(key)
     return key
 

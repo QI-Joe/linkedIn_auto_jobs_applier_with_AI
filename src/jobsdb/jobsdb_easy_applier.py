@@ -398,7 +398,7 @@ class JobsDBEasyApplier(BaseEasyApplier):
                 self.driver.get(self._listing_url)
 
     def submit_review(self, button: WebElement, before_submit: Callable[[], None] | None = None,
-                      *, letter_text: str | None = None) -> str:
+                      *, letter_text: str | None = None, reread: bool = False) -> str:
         before_action()
         self._require_application_page()
         if urlsplit(self.driver.current_url).path.rstrip("/") != f"/job/{self._application_job_id}/apply/review":
@@ -406,8 +406,10 @@ class JobsDBEasyApplier(BaseEasyApplier):
         if not self.allow_submit:
             return "NEEDS_REVIEW"
         if letter_text is not None:
-            from src.jobsdb.text_application import review_matches
-            if not review_matches(self.driver, "Resume.pdf", letter_text):
+            from src.jobsdb.text_application import review_matches, summary_matches
+            verified = (summary_matches(self.driver, "Resume.pdf") if reread
+                        else review_matches(self.driver, "Resume.pdf", letter_text))
+            if not verified:
                 return "NEEDS_REVIEW"
         else:
             # 保留旧版独立脚本的文件核验。工作台显式传入文本，不能回退到文件上传。

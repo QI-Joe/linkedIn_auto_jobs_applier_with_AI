@@ -29,7 +29,19 @@ class RetryTests(TestCase):
             card.platform = "linkedin"
             card.link = f"https://www.linkedin.com/jobs/view/{key}/"
             card.apply_method = "Easy Apply"
-            self.db.save([card], "test")
+            self.db.save([card], "browser-detail")
+        pick = patch.object(pipeline, "select_resume", return_value=("AI", "fixture"))
+        pick.start()
+        self.addCleanup(pick.stop)
+
+    def test_retry_age_is_not_publication_age(self) -> None:
+        from src.panel.retries import RetryQueue
+        queue = RetryQueue(self.db)
+        queue.schedule("1", Decision(8, "test", "engineering", "Agent"), self.now)
+        self.assertEqual(queue.pending(self.now)[0].decision.resume, "Agent")
+        self.assertLess(queue.publication_deadline("1", 24), self.now)
+        self.assertGreater(queue.publication_deadline("1", 168), self.now)
+        self.assertIsNone(queue.publication_deadline("99", 168))
 
     def test_priority_expiry_lock_and_attempt_limit(self) -> None:
         from src.panel.retries import RetryQueue

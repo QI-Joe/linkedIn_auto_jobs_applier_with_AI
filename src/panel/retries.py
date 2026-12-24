@@ -40,7 +40,7 @@ class RetryQueue:
 
     def schedule(self, key: str, decision: Decision, when: datetime) -> bool:
         if (not key.isascii() or not key.isdecimal() or not decision.passed
-                or decision.resume not in {"AI", "Software", "Chinese"}):
+                or not re.fullmatch(r"[\w-]{1,40}", decision.resume)):
             return False
         # 再次失败不刷新七天期限。保留关闭行，旧日志不得重新激活。
         with closing(self.db.connect()) as conn, conn:
@@ -49,6 +49,21 @@ class RetryQueue:
                 (key, decision.score, decision.category, decision.resume, (when + timedelta(days=7)).timestamp()))
             return conn.execute("""SELECT 1 FROM linkedin_retries
                 WHERE job_id=? AND closed=0 AND tries<3 AND expires>?""", (key, when.timestamp())).fetchone() is not None
+
+    def publication_deadline(self, key: str, hours: int) -> datetime | None:
+        """重试期限与发布时间分开计算。相对时间只能以当时的抓取时间为准。"""
+        from src.panel.search import expiry
+        with closing(self.db.connect()) as conn:
+            row = conn.execute("""SELECT data, observed_at FROM observations
+                WHERE platform='linkedin' AND job_id=? AND source='browser-detail'
+                ORDER BY observed_at DESC, rowid DESC LIMIT 1""", (key,)).fetchone()
+        if not row:
+            return None
+        job = self.db._read_job(row[0], None)
+        observed = datetime.fromisoformat(row[1])
+        labels = [job.date_posted or job.get_platform_data("card_text", ""), job.get_platform_data("detail_time")]
+        times = [expiry(label, hours, observed) for label in labels if label]
+        return min((stamp for stamp in times if stamp), default=None)
 
     def import_previous(self, now: datetime) -> None:
         # 旧版只有审计日志。只恢复明确的提交前技术故障，其他原因不自动推断。

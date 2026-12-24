@@ -125,6 +125,10 @@ def fill_questions(form, confirmed: dict) -> list[dict]:
                     choices[label] = el
         record = {"field": key, "question": question, "type": kind, "options": list(choices),
                   "answer": None, "source": "needs_confirmation"}
+        if kind in {"text", "textarea", "number"}:
+            for attr in ("maxlength", "min", "max", "step"):
+                if first.get(attr) is not None:
+                    record[attr] = first.get(attr)
         value = confirmed.get(question)
         if isinstance(value, dict):
             record["fact_key"] = value["fact"]
@@ -142,7 +146,7 @@ def fill_questions(form, confirmed: dict) -> list[dict]:
         if kind == "checkbox" and len(values) > 1 and any(
                 str(v).casefold() in {"none of these", "none of the above"} for v in values):
             valid = False
-        if kind not in {"radio", "checkbox", "select", "text", "textarea"}:
+        if kind not in {"radio", "checkbox", "select", "text", "textarea", "number"}:
             valid = False
         if len(controls) > 1 and kind not in {"radio", "checkbox"}:
             valid = False

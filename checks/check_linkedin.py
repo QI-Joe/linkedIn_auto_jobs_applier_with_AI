@@ -96,6 +96,15 @@ class LinkedInTests(unittest.TestCase):
             link.get_attribute.return_value = "changed"
             self.assertFalse(upload.matches(self.browser, Mock(), "sha"))
 
+    def test_apply_url_matches_exact_position(self) -> None:
+        from src.linkedin.review import require_job
+        require_job(self.job.link + "apply/?source=test", self.job)
+        for path in ("https://www.linkedin.com/jobs/view/456/apply/",
+                     "https://www.linkedin.com/jobs/view/45/apply/other/",
+                     "https://example.com/jobs/view/45/apply/"):
+            with self.assertRaises(ValueError):
+                require_job(path, self.job)
+
     def test_wrong_page(self) -> None:
         self.browser.current_url = self.job.link + "elsewhere/"
         with self.assertRaises(ValueError):

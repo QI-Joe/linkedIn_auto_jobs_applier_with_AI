@@ -12,7 +12,7 @@ from src.utils.interaction import before_action
 # 部分版本会在按钮回调里创建未挂到 DOM 的 file input 并立即 click。
 # 只在该次同步调用期间捕获文件控件。返回前还原浏览器方法，不影响后续表单。
 _CAPTURE = """
-const button = arguments[0], proto = HTMLInputElement.prototype;
+const button = arguments[0], cover = arguments[1], proto = HTMLInputElement.prototype;
 const seen = new Set(), undo = [];
 function observe(field) {
     if (field instanceof HTMLInputElement && field.type === 'file') seen.add(field);
@@ -42,7 +42,7 @@ try {
 if (seen.size !== 1) return null;
 const [field] = seen;
 if (field.disabled || field.multiple || field.files.length ||
-    /cover|photo|image/i.test([field.name,field.id,field.getAttribute('aria-label')].join(' ')))
+    (cover ? /resume|photo|image/i : /cover|photo|image/i).test([field.name,field.id,field.getAttribute('aria-label')].join(' ')))
     return null;
 const temporary = !field.isConnected;
 if (temporary) {
@@ -54,8 +54,10 @@ return [field, temporary];
 
 
 @contextmanager
-def resume_picker(driver: WebDriver, dialog: WebElement, suffix: str) -> Iterator[WebElement | None]:
-    buttons = [b for b in dialog.find_elements(By.XPATH, './/button[normalize-space(.)="Upload resume"]')
+def resume_picker(driver: WebDriver, dialog: WebElement, suffix: str, *,
+                  cover: bool = False) -> Iterator[WebElement | None]:
+    title = "Upload cover letter" if cover else "Upload resume"
+    buttons = [b for b in dialog.find_elements(By.XPATH, f'.//button[normalize-space(.)="{title}"]')
                if b.is_displayed() and b.is_enabled() and b.get_attribute("aria-disabled") != "true"]
     if len(buttons) != 1 or dialog.find_elements(By.CSS_SELECTOR, 'input[type="file"]'):
         yield None
@@ -64,7 +66,7 @@ def resume_picker(driver: WebDriver, dialog: WebElement, suffix: str) -> Iterato
     before_action()
     driver.execute_cdp_cmd("Page.setInterceptFileChooserDialog", {"enabled": True})
     try:
-        result = driver.execute_script(_CAPTURE, buttons[0])
+        result = driver.execute_script(_CAPTURE, buttons[0], cover)
     finally:
         driver.execute_cdp_cmd("Page.setInterceptFileChooserDialog", {"enabled": False})
     if not result:

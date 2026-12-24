@@ -5,11 +5,12 @@ import json
 from pathlib import Path
 import re
 
-from src.linkedin.questions import plain_text
+from src.linkedin.questions import cover_letter_field, plain_text
 from src.linkedin.field_spec import FieldResolver, FieldSpec, normalize_prompt
 from src.panel.answers import monthly_salary, supported_answer
+from src.panel.answer_fallback import supplement
 from src.panel.experience import (Request, build_records, corroborated, duration_answer, eligible,
-                                  experience_request, select_months, supplement)
+                                  experience_request, select_months)
 from src.panel.profile_answers import load_profile, profile_answer
 from src.preparation.matching import read_mapping
 
@@ -49,9 +50,12 @@ def preferred_name(question: str, profile: dict) -> str | None:
         return f"{given} {family}" if english else family + given
     return None
 
-def facts() -> list[str]:
+def facts(path: Path = Path("env/plain_text_resume.yaml")) -> list[str]:
     """技术题保留角色、具体成果和项目，不能把不相干项目拼成一份工作。"""
-    profile = read_mapping(Path("env/plain_text_resume.yaml"))
+    try:
+        profile = read_mapping(path)
+    except FileNotFoundError:
+        return []
     return [row.summary for row in build_records(profile, date.today())]
 
 def validate_reply(raw: str, choices: list[str], kind: str, evidence: list[str]) -> str | list[str] | None:
@@ -85,20 +89,20 @@ def validate_reply(raw: str, choices: list[str], kind: str, evidence: list[str])
 
 class LinkedInAnswers(FieldResolver):
     def __init__(self, title: str, model: str, report: Callable[[str], None],
-                 path: Path = Path("env/linkedin/preferences.json"), *,
-                 audit: Callable[[FieldSpec, str], None] | None = None) -> None:
+                 path: Path = Path("env/plain_text_resume.yaml"), *,
+                 audit: Callable[[FieldSpec, str], None] | None = None,
+                 letter: Callable[[], str] | None = None, location: str = "") -> None:
+        self.location = location
         self.audit = audit
+        self.letter = letter
         self.title = title
         self.model = model
         self.report = report
         self.client = None
-        self.profile = load_profile()
-        self.preferences = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
-        extra = supplement(path.with_name("experience.json"))
-        self.extra = build_records(extra, date.today())
-        profile_path = path.parent.parent / "plain_text_resume.yaml"
-        base = read_mapping(profile_path) if profile_path.is_file() else {}
-        self.records = self.extra + build_records(base, date.today())
+        self.path = path if path.name == "plain_text_resume.yaml" else path / "plain_text_resume.yaml"
+        self.profile = load_profile(self.path.parent)
+        self.preferences = self.profile.get("application_preferences", {})
+        self.records = build_records(self.profile, date.today())
 
     def __call__(self, prompt: str, options: list[str], kind: str) -> str | list[str] | None:
         return self.answer_field(FieldSpec(prompt, kind, options))
@@ -120,13 +124,40 @@ class LinkedInAnswers(FieldResolver):
         """跨岗位复用用户明确提供的事实。限定题型、完整题干和选项，不套用相近技术。"""
         text = question.casefold().replace("’", "'").strip("* ?.")
         if kind == "text":
+            salary = re.fullmatch(r"what(?: is|'s) your (current|expected) salary(?:\? is it negotiable)?", text)
+            if salary and re.search(r"\bhong kong\b|香港", self.location, re.I):
+                amount = monthly_salary(salary[1] + " monthly salary", self.preferences)
+                # 香港本地招聘表的金额题仅接受数字，沿用申请偏好的 HKD 月薪，不承诺议价。
+                return amount
             name = preferred_name(question, self.preferences)
             if name:
                 return name
             if re.fullmatch(r"(?:what is (?:the name of )?your )?current (?:employer(?:/company)?|company)(?: name)?", text):
+                employers = [item.get("company") for item in self.profile.get("experience_details", [])
+                             if re.search(r"[-–]\s*(?:now|present|current)$", item.get("employment_period") or "", re.I)]
+                if len(employers) == 1 and employers[0]:
+                    return employers[0]
                 return self.preferences.get("current_employer")
+            if text == "enter city or location":
+                info = self.profile.get("personal_information", {})
+                if info.get("country", "").casefold() in ("hong kong", "hong kong sar") and info.get("city"):
+                    return f"{info['city']}, Hong Kong SAR"
+        if kind == "select" and text.startswith("how did you hear about our job opening?"):
+            # 来源为当前 LinkedIn 站内申请。无 LinkedIn 选项时使用明确的其他社交媒体。
+            for label in ("linkedin", "other social media : twitter/facebook /telegram etc", "other"):
+                match = next((o for o in options if o.strip().casefold() == label), None)
+                if match:
+                    return match
         if kind not in {"select", "radio"}:
             return None
+        if text in {"您是否愿意到此工作地点上班", "您是否願意到此工作地點上班",
+                    "are you comfortable commuting to this job's location",
+                    "are you comfortable working in an onsite setting"}:
+            # 现场办公许可只适用于实际位于香港的职位。
+            if not re.search(r"\bhong kong\b|香港", self.location, re.I):
+                return None
+            from src.panel.profile_answers import yes_no
+            return yes_no(self.preferences.get("hong_kong_onsite"), options)
         employer = re.fullmatch(r"have you ever been employed (?:at|by) (.+?)(?: before)?", text)
         if employer:
             from src.panel.profile_answers import yes_no
@@ -152,9 +183,13 @@ class LinkedInAnswers(FieldResolver):
                     return next((o for o in options if o.casefold() == "yes"), None)
         return None
 
-    def ask(self, payload: dict) -> str | None:
+    def ask(self, payload: dict, system: str | None = None) -> str | None:
         from src.panel.models import Screen
-        instruction = SKILL.read_text(encoding="utf8").split("---", 2)[-1]
+        instruction = system or SKILL.read_text(encoding="utf8").split("---", 2)[-1]
+        if self.model == "harness":
+            from src.harness.router import Router
+            result = Router(retries=1).ask("employer_answer", instruction, payload, tokens=640)
+            return json.dumps(result, ensure_ascii=False)
         try:
             if self.client is None:
                 self.client = Screen(self.model).client.llm
@@ -193,11 +228,35 @@ class LinkedInAnswers(FieldResolver):
         return duration_answer(request, months, spec.kind, spec.options)
 
     def resolve(self, question: str, options: list[str], kind: str, spec: FieldSpec) -> str | list[str] | None:
+        name = question.strip(" *:：.").casefold()
+        if kind in {"textarea", "text", "url"} and name in {"add your portfolio link", "portfolio link"}:
+            # 作品集只用 YAML 已提供的个人链接，不能让模型编造 URL。
+            info = self.profile.get("personal_information", {})
+            url = info.get("portfolio") or info.get("github")
+            return url if isinstance(url, str) and re.fullmatch(r"https://[^\s/]+/[^\s]+", url) else None
+        if kind == "textarea" and name in {"summary", "professional summary"}:
+            return supplement(self.profile, "Summarize your professional experience relevant to this role.",
+                              [], kind, lambda system, data: self.ask(data, system), role=self.title,
+                              max_length=spec.max_length, required=spec.required)
+        if cover_letter_field(question, kind):
+            if self.letter is None:
+                return None
+            text = self.letter()
+            return text if isinstance(text, str) and plain_text(text.replace("\n", " ")) else None
+        if re.search(r"cover(?:ing)? letter|求[职職]信", question, re.I):
+            return None
         confirmed = self.confirmed_field(question, options, kind)
         if confirmed is not None:
             return confirmed
+        if re.fullmatch(r"您(?:目前)?有多少年工程[师師]工作[经經][验驗][?？]?", question):
+            return supported_answer("How many years of engineering experience do you have?", options,
+                                    "number" if kind == "text" else kind, profile=self.profile)
         request = experience_request(question)
         if request:
+            mode = "number" if kind == "text" else kind
+            local = supported_answer(question, options, mode, profile=self.profile)
+            if local is not None:
+                return local
             result = self.experience(request, spec)
             if result is not None or request.scope in {"full-time", "professional"} or request.threshold is not None:
                 return result
@@ -217,15 +276,19 @@ class LinkedInAnswers(FieldResolver):
                 answer = "yes" if employed else "no"
                 return next((o for o in options if o.casefold() == answer), None)
         mode = "number" if kind == "text" and re.search(r"how many years", question, re.I) else kind
-        local = supported_answer(question, options, mode)
+        local = None if request else supported_answer(question, options, mode, profile=self.profile)
         if local is not None:
             return local
+        if self.records and kind != "url" and spec.format != "digits_only":
+            return supplement(self.profile, question, options, kind, lambda system, data: self.ask(data, system),
+                              role=self.title, max_length=spec.max_length, max_choices=spec.max_choices,
+                              required=spec.required)
         if (mode in {"number", "url"} or spec.format == "digits_only" or LOCAL_ONLY.search(question)
                 or len(question) > 500
                 or len(options) > 40 or any(len(o) > 160 for o in options)
                 or PRIVATE.search(" ".join([question, *options]))):
             return None
-        evidence = [row.summary for row in self.extra] + facts()
+        evidence = facts(self.path)
         if not evidence:
             return None
         payload = dict(spec.payload(), role=self.title[:100], facts=evidence)

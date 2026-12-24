@@ -176,7 +176,7 @@ def verify(driver: WebDriver, demo: Demo, port: int, folder: Path) -> None:
         check("OpenRouter" in element("policy").text, "policy_" + site)
         capture("02-harness-" + site)
     driver.find_element("css selector", '[data-site="linkedin"]').click()
-    check(element("hours").get_attribute("value") == "1", "platform_hours")
+    check(element("hours").get_attribute("value") == "168", "platform_hours")
     check(element("model").get_attribute("value") == "harness", "draft_model")
 
     demo.outage = True

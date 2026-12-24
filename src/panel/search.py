@@ -9,7 +9,9 @@ from src.panel.config import Plan
 def address(plan: Plan, keyword: str, page: int, selected: str = "") -> str:
     if plan.platform == "jobsdb":
         slug = quote("-".join(keyword.lower().split()), safe="")
-        return f"https://hk.jobsdb.com/{slug}-jobs?daterange={plan.hours // 24}&page={page}"
+        # 站点只有预设范围，17 天在本地按发布时间再次收窄。
+        days = 31 if plan.hours == 408 else plan.hours // 24
+        return f"https://hk.jobsdb.com/{slug}-jobs?daterange={days}&page={page}"
     # 使用平台预设的上一级范围，再按任务实际时长核实发布日期。
     window = {1: 24, 336: 720}.get(plan.hours, plan.hours)
     query = dict(keywords=keyword, location="Hong Kong", f_AL="true", sortBy="DD",

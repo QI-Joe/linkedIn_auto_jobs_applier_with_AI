@@ -76,13 +76,43 @@ class ScreeningTests(unittest.TestCase):
     def test_local_filters_do_not_spend_tokens(self) -> None:
         screen = Screen.__new__(Screen)
         screen.client = MagicMock()
-        for title in ["AI Investment Analyst", "AI Manager", "AI 理財顧問"]:
+        for title in ["AI Investment Analyst", "HR Manager", "AI 理財顧問"]:
             card = job("1")
             card.title = title
             result = screen.evaluate(card)
             self.assertIsNone(result.score)
             self.assertTrue(result.reason)
             self.assertFalse(result.passed)
+        screen.client.llm.invoke.assert_not_called()
+
+    def test_delivery_manager_reaches_model_for_both_sites(self) -> None:
+        screen = Screen.__new__(Screen)
+        screen.client = MagicMock()
+        screen.client.llm.invoke.return_value.content = '{"score":6,"category":"engineering","reason":"LLM 集成可迁移"}'
+        for title in ["AI Manager", "AI Solutions & Adoption (Assistant Manager)",
+                      "Assistant Manager — AI Technical Solutions", "Product Owner",
+                      "Senior Product Manager", "數碼產品經理", "解决方案经理", "Project Manager",
+                      "AI Product Manager – Financial Services", "IT Manager"]:
+            card = job("1")
+            card.title = title
+            card.description = "Manage a team of engineers. Deliver LLM tools from prototype to rollout."
+            for site in ["linkedin", "jobsdb"]:
+                card.platform = site
+                with self.subTest(title=title, site=site):
+                    self.assertTrue(screen.evaluate(card).passed)
+        self.assertEqual(screen.client.llm.invoke.call_count, 20)
+
+    def test_delivery_not_a_sales_or_finance_exemption(self) -> None:
+        screen = Screen.__new__(Screen)
+        screen.client = MagicMock()
+        for title in ["Senior Finance Manager", "Portfolio Manager", "AI Sales Manager", "HR Manager"]:
+            card = job("1")
+            card.title = title
+            card.description = "Use LLM tools for reporting and to speed up staff coordination."
+            self.assertFalse(screen.evaluate(card).passed)
+        card.title = "AI Solutions Manager"
+        card.description = "Deliver a product demo to meet a monthly sales quota."
+        self.assertFalse(screen.evaluate(card).passed)
         screen.client.llm.invoke.assert_not_called()
 
     def test_pipeline_audit_before_send(self) -> None:

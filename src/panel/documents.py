@@ -13,8 +13,8 @@ from selenium.webdriver.remote.webdriver import WebDriver
 import yaml
 
 from src.jobsdb.letter import base_letter
+from src.panel.resumes import STYLES, resume_source
 from src.preparation.attachments import letter_name, resume_name
-from src.preparation.materials import check_resume
 from src.utils.strings import DOCUMENT_STYLE
 from src.utils.coverLetter import CoverLetterPDF
 from src.utils.job import Job
@@ -39,23 +39,14 @@ def validate_letter(path: Path, job: Job) -> None:
         raise LetterCheckError("求职信公司名称不符")
 
 
-STYLES = {"AI": "A", "Software": "B", "Chinese": "F"}
-
-
-def resume_source(choice: str, root: Path = Path("document_folder")) -> Path:
-    source = root / (DOCUMENT_STYLE[STYLES[choice]][0] + ".pdf")
-    check_resume(source)
-    return source
-
-
 def letter_style(choice: str, title: str) -> str:
-    if choice == "AI":
+    if choice not in {"Software", "Chinese"}:
         for key, pattern in [("C", r"blockchain|web3|區塊鏈|区块链"),
                              ("D", r"data (?:engineer|platform|warehouse)|數據工程|数据工程"),
                              ("E", r"fintech|financial technology|金融科技")]:
             if re.search(pattern, title, re.I):
                 return key
-    return STYLES[choice]
+    return STYLES.get(choice, "A")
 
 
 def paragraphs(op: CoverLetterPDF, style: str) -> list[str]:
@@ -132,3 +123,37 @@ def render_letter(driver: WebDriver, op: CoverLetterPDF, job: Job, choice: str) 
     op.pdf = folder / letter_name(job.company)
     op.pdf.write_bytes(b64decode(pdf["data"]))
     validate_letter(op.pdf, job)
+
+
+def letter_pdf(job: Job, text: str, path: Path) -> None:
+    """只排版已复核的英文文本。逐字回读，防止漏段、乱码和分页。"""
+    from reportlab.lib.pagesizes import A4
+    from reportlab.pdfgen.canvas import Canvas
+    from reportlab.lib.utils import simpleSplit
+
+    width, height = A4
+    name = text.splitlines()[-1].strip()
+    if not name or not text.startswith("Dear Hiring Manager,") or not text.endswith("Yours sincerely,\n" + name):
+        raise LetterCheckError("求职信称呼或落款未核实")
+    page = Canvas(str(path), pagesize=A4, invariant=1)
+    page.setTitle("Cover Letter - " + job.company)
+    page.setAuthor(name)
+    page.setFillColorRGB(.08, .19, .29)
+    page.setFont("Helvetica-Bold", 19)
+    page.drawString(62, height - 80, name)
+    page.setStrokeColorRGB(.12, .39, .46)
+    page.line(62, height - 96, width - 62, height - 96)
+    page.setFont("Helvetica", 11.5)
+    y = height - 136
+    for paragraph in text.split("\n\n"):
+        for line in simpleSplit(paragraph, "Helvetica", 11.5, width - 124):
+            if y < 60 or page.stringWidth(line, "Helvetica", 11.5) > width - 124:
+                raise LetterCheckError("求职信超出一页或版心")
+            page.drawString(62, y, line)
+            y -= 18
+        y -= 12
+    page.save()
+    validate_letter(path, job)
+    actual = PdfReader(path).pages[0].extract_text()
+    if " ".join(actual.split()) != " ".join((name + " " + text).split()):
+        raise LetterCheckError("求职信 PDF 和核准正文不一致")

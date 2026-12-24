@@ -18,6 +18,9 @@ task-markdown/
 venv/
 data_folder/
 env/
+/env.zip
+/document_folder.zip
+/data_folder.zip
 .github/
 log/
 

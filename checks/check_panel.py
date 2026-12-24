@@ -124,7 +124,8 @@ class PanelTests(unittest.TestCase):
                 patch.object(pipeline, "Screen", return_value=passing_screen()), patch.object(pipeline.browser, "open_browser") as launch, \
                 patch.object(pipeline.browser, "listing") as listing, \
                 patch.object(pipeline.browser, "detail", side_effect=lambda d, t, p, card: card), \
-                patch("src.harness.workflow.ensure_jobsdb_draft", return_value="created") as prepare, \
+                patch("src.panel.pipeline.select_resume", return_value=("AI", "sample")), \
+                patch("src.harness.application.ensure_materials", return_value="created") as prepare, \
                 patch("src.panel.apply.send") as send:
             listing.side_effect = [Listing([job("1")]), Listing([]), Listing([job("1"), job("2"), job("3")])]
             send.return_value = "SUCCESS"
@@ -189,7 +190,8 @@ class PanelTests(unittest.TestCase):
                 patch.object(pipeline.browser, "listing", side_effect=pages) as listing, \
                 patch.object(pipeline.browser, "inspect_page"), \
                 patch.object(pipeline.browser, "detail", side_effect=lambda d, t, p, card: card), \
-                patch("src.harness.workflow.ensure_jobsdb_draft", return_value="reused"), \
+                patch("src.panel.pipeline.select_resume", return_value=("AI", "sample")), \
+                patch("src.harness.application.ensure_materials", return_value="reused"), \
                 patch("src.panel.apply.send", side_effect=outcomes) as send:
             engine = Engine(pipeline.cycle)
             engine.command("start", plan)

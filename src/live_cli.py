@@ -225,11 +225,11 @@ def run_jobsdb(email: str, password: str, parameters: dict, api_key: str) -> Non
     from src.jobsdb.jobsdb_authenticator import JobsDBAuthenticator
     from src.jobsdb.jobsdb_bot_facade import JobsDBBotFacade
     from src.jobsdb.jobsdb_job_manager import JobsDBJobManager
-    from src.utils.simplified_job_application_profile import SimplifiedJobApplicationProfile
+    from src.panel.profile_answers import load_profile
     from src.utils.simplifed_gpt import SimplifedGPT
 
     resume = Resume(parameters["uploads"]["plainTextResume"].read_text(encoding="utf-8"))
-    profile = SimplifiedJobApplicationProfile(Path("env/backup.yaml").read_text(encoding="utf-8"))
+    profile = load_profile(parameters["uploads"]["plainTextResume"].parent)
     # 选项与门槛判断使用对照测试的低随机性设置，保留原 xAI 参数。
     provider = parameters["provider"]
     answerer = SimplifedGPT(api_key, provider=provider, model_name=parameters["model"],

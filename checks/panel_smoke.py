@@ -3,7 +3,7 @@ from contextlib import nullcontext
 import os
 from datetime import datetime, timezone
 from pathlib import Path
-from shutil import copyfile, which
+from shutil import which
 from threading import Thread
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, PropertyMock, patch
@@ -25,7 +25,6 @@ from src.panel.screening import Decision
 from src.panel.runner import Engine, Task
 from src.panel.server import Server
 from src.utils.job import Job
-from src.utils.strings import DOCUMENT_STYLE
 from src.preparation.history import JobHistory
 from src.preparation.materials import digest
 
@@ -125,7 +124,11 @@ def create_sample_materials(root: Path) -> None:
     profile = root / "env"
     profile.mkdir()
     (profile / "plain_text_resume.yaml").write_text(
-        "personal_information:\n  name: Demo\n  surname: Applicant\n  email: demo@example.com\n",
+        "personal_information:\n  name: Demo\n  surname: Applicant\n  email: demo@example.com\n"
+        "resume_versions:\n  Software:\n    file: Resume.pdf\n"
+        "experience_details:\n  - key_responsibilities:\n"
+        "      - I built Python applications.\n      - I maintained SQL pipelines.\n"
+        "confirmed_answers:\n  'Available for interview?': 'Yes'\n",
         encoding="utf-8",
     )
     pdf = Canvas(str(documents / "Resume.pdf"))
@@ -135,9 +138,9 @@ def create_sample_materials(root: Path) -> None:
     pdf.save()
 
 
-def sample_documents(job: Job) -> tuple[Path, str]:
+def sample_documents(job: Job, choice: str) -> tuple[Path, str]:
     """只允许使用临时工作目录里为本次模拟生成的材料。"""
-    assert (job.title, job.company) == ("Engineer", "Example")
+    assert (job.title, job.company, choice) == ("Engineer", "Example", "Software")
     resume = Path.cwd() / "document_folder" / "Resume.pdf"
     assert resume.is_file()
     return resume, LETTER
@@ -181,7 +184,8 @@ def verify(driver: WebDriver, temp: Path, platform: str, retry: bool = False) ->
     if retry:
         item = Job("Engineer", "Example", "Hong Kong", "https://www.linkedin.com/jobs/view/42/",
                    "Easy Apply", "linkedin", platform_specific_data={"job_id": "42"})
-        history.save([item], "sample")
+        item.date_posted = "5 minutes ago"
+        history.save([item], "browser-detail")
         RetryQueue(history).schedule("42", Decision(9, "pass", "engineering", "Software"),
                                      datetime.now(timezone.utc))
     resume = temp / "document_folder" / "Resume.pdf"
@@ -191,9 +195,6 @@ def verify(driver: WebDriver, temp: Path, platform: str, retry: bool = False) ->
         record = UploadRecord(platform, resume, temp / "resume_versions")
         record.reserve()
         record.confirm(RESUME_ID)
-    else:
-        # LinkedIn 仍从 B 版路径读取。只在虚构数据的临时目录里提供文件。
-        copyfile(resume, resume.with_name(DOCUMENT_STYLE["B"][0] + ".pdf"))
     target_count = 2 if platform == "linkedin" and not retry else 1
     closed = []
     navigate = driver.get
@@ -235,7 +236,7 @@ def verify(driver: WebDriver, temp: Path, platform: str, retry: bool = False) ->
         return url
 
     jobsdb = platform == "jobsdb"
-    plan = Plan.parse(dict(platform=platform, hours=336 if jobsdb else 1,
+    plan = Plan.parse(dict(platform=platform, hours=408 if jobsdb else 168,
                            keywords=["AI engineering"], target=target_count, submit=True,
                            model="harness" if jobsdb else "deepseek", draft=jobsdb))
     decision = Decision(9, "技能匹配", "engineering", "Software")
@@ -259,7 +260,7 @@ def verify(driver: WebDriver, temp: Path, platform: str, retry: bool = False) ->
          patch.object(pipeline, "DEFAULT_HISTORY", history.path), \
          patch.object(pipeline.browser, "open_browser", return_value=nullcontext(driver)), \
          patch.object(pipeline, "Screen", return_value=screen), \
-         patch("src.harness.workflow.ensure_jobsdb_draft", return_value="reused") as prepare, \
+         patch("src.harness.application.ensure_materials", return_value="reused") as prepare, \
          patch("src.panel.apply.job_documents", side_effect=sample_documents) as documents, \
          patch.object(task, "confirm_submission", return_value=True) as confirm, \
          patch("src.panel.apply.load_answers", return_value={"Years?":"1","Language?":"English","Can you start?":"Yes"}), \

@@ -25,17 +25,29 @@ def stored_job(platform: str, key: str) -> Job:
 
 
 def run(job: Job, draft: bool, letter: str) -> int:
-    profile = Profile.load(ROOT / "env/harness_profile.json")
+    from src.harness.candidate import load_profile
+    from src.harness.application import ensure_materials
+    from src.panel.resumes import select_resume
+
+    onsite = job.platform in ("jobsdb", "linkedin")
+    profile = load_profile() if onsite else Profile.load(ROOT / "env/harness_profile.json")
     router = Router()
     folder = destination(job)
     folder.mkdir(parents=True, exist_ok=True)
     print(folder)
-    if draft and (folder / "matcher.json").exists():
+    if draft and not onsite and (folder / "matcher.json").exists():
         raise ValueError("已有草稿或写入待核实，请检查 matcher.json，禁止重复创建")
     verdict = evaluate(job, profile, router)
     print(verdict.action, verdict.reason)
     save(folder / "assessment.json", verdict.report())
     if not draft or verdict.action not in ("strong", "stretch"):
+        return 0
+    if onsite:
+        if letter in ("none", "required"):
+            raise ValueError("站内草稿仅支持原版简历及纯文本求职信")
+        choice, reason = select_resume(job, verdict.assessment.resume)
+        ensure_materials(job, profile, verdict, router, choice)
+        print(choice, reason, folder / "supplied", "未上传或提交")
         return 0
     if letter == "unknown":
         letter = letter_requirement(job.description)
@@ -55,7 +67,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--job-id")
     parser.add_argument("--draft", action="store_true")
     parser.add_argument("--letter", choices=["text", "required", "none", "unknown"],
-                        help="JobsDB 草稿默认生成本地纯文本。required 导出 PDF，none 不生成，unknown 按原文判断")
+                        help="站内草稿使用纯文本。Lever 可用 required 导出 PDF，none 不生成，unknown 按原文判断")
     args = parser.parse_args(argv)
     if bool(args.platform) != bool(args.job_id):
         parser.error("--platform 和 --job-id 必须成对使用")

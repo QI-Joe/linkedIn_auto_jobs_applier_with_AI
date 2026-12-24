@@ -1,6 +1,9 @@
 """共享的草稿操作。只填写经过明确确认且能回读的选项。"""
 from collections.abc import Callable
 from pathlib import Path
+import re
+
+from selenium.webdriver.common.keys import Keys
 
 from lxml import html
 from selenium.common.exceptions import StaleElementReferenceException
@@ -24,6 +27,16 @@ def pick_answers(questions: list[dict], answers: dict) -> list[list[str]]:
     for q in questions:
         value = answers.get(q["question"])
         labels = value if isinstance(value, list) else [value]
+        if q["type"] in {"text", "textarea", "number"}:
+            # 限制可写字段和输入字符，避免把特殊键或换行解释成确认操作。
+            if (not q["field"].startswith("questionnaire.") or not q["question"] or q["options"]
+                    or not isinstance(value, str) or not value.strip() or not value.isprintable()
+                    or re.search(r"[\ue000-\uf8ff]", value)
+                    or q["type"] == "number" and not re.fullmatch(r"\d+(?:\.\d+)?", value)
+                    or q.get("maxlength", "").isdigit() and len(value.encode("utf-16-le")) // 2 > int(q["maxlength"])):
+                raise ValueError("雇主文本或数字回答与字段不匹配")
+            result.append([value])
+            continue
         if (not q["question"] or not q["field"].startswith("questionnaire.")
                 or q["type"] not in {"select", "radio", "checkbox"} or not labels
                 or q["type"] != "checkbox" and len(labels) != 1
@@ -43,6 +56,18 @@ def fill_confirmed(driver: WebDriver, job_id: str, page: str, form: WebElement,
         if step(driver, job_id) != page:
             raise ValueError("页面已改变，停止填写")
         controls = form.find_elements(By.NAME, q["field"])
+        if q["type"] in {"text", "textarea", "number"}:
+            if len(controls) != 1 or not controls[0].is_enabled() or not controls[0].is_displayed():
+                raise ValueError("雇主文本控件不可写或不唯一")
+            field = controls[0]
+            if field.get_attribute("readonly") or field.get_attribute("type") != q["type"]:
+                raise ValueError("雇主文本控件类型变化或只读")
+            if field.get_property("value") != selected[0]:
+                before_action()
+                field.send_keys(Keys.CONTROL, "a", Keys.NULL, selected[0])
+            if field.get_property("value") != selected[0] or field.get_property("validationMessage"):
+                raise ValueError("雇主文本或数字回答未通过回读")
+            continue
         if q["type"] == "select" and len(controls) == 1:
             selector = Select(controls[0])
             before_action()
@@ -75,7 +100,9 @@ def fill_confirmed(driver: WebDriver, job_id: str, page: str, form: WebElement,
             raise ValueError("雇主题干或选项已改变，需重新核对")
         for q, expected in zip(questions, choices):
             fields = current.find_elements(By.NAME, q["field"])
-            if q["type"] == "select" and len(fields) == 1:
+            if q["type"] in {"text", "textarea", "number"} and len(fields) == 1:
+                actual = [fields[0].get_property("value")]
+            elif q["type"] == "select" and len(fields) == 1:
                 actual = [option.text.strip() for option in Select(fields[0]).all_selected_options]
             else:
                 if len(fields) != len(q["options"]):

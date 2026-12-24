@@ -5,8 +5,8 @@ const states = {idle:"待启动", running:"运行中", paused:"已暂停",
                 stopping:"停止中", stopped:"已停止", done:"已结束"};
 let config, site = "linkedin", last = {}, busy = false, polling = false, closed = false, promptAction;
 const drafts = {
-  jobsdb:{keywords:["AI engineering","software engineering"], hours:336, target:30, model:"harness", headless:true},
-  linkedin:{keywords:["AI Engineer", "Machine Learning Engineer", "software engineering"], hours:1, target:20, model:"harness", headless:true}
+  jobsdb:{keywords:["AI engineering","software engineering"], hours:408, target:5, model:"harness", headless:true},
+  linkedin:{keywords:["AI Engineer", "Machine Learning Engineer", "software engineering"], hours:168, target:5, model:"harness", headless:true}
 };
 function duration(n) {return n===1 ? "近 1 小时" : "近 "+ n/24 +" 天";}
 function readPlan() {
@@ -46,23 +46,23 @@ function caption(){
     $("draft").checked=generate;
     $("submit").checked=$("jobsdbFull").checked;
     $("jobsdbInfo").textContent=$("submit").checked
-      ? "双轮复核后生成定制 CV 和纯文本求职信。核验通过后自动提交，不逐份询问。请先确认已获 JobsDB 平台授权。"
-      : generate ? "双轮复核后生成定制 CV 和纯文本求职信。仅保存在本机，不上传、不提交。"
+      ? "双轮复核后选择原版 PDF 并定制纯文本求职信。核验通过后自动提交，不逐份询问。请先确认已获 JobsDB 平台授权。"
+      : generate ? "双轮复核后选择原版 PDF 并定制纯文本求职信。仅保存在本机，不上传、不提交。"
                  : "仅评估岗位匹配度，可选单轮模型或双轮复核。不生成材料、不提交。";
   }else{
     if(!multi) $("draft").checked=false;
     if(multi) $("submit").checked=false;
   }
   $("draftInfo").hidden=jobsdb || !$("draft").checked;
-  $("submitHint").textContent=multi ? "双轮复核不提交" : "关闭时只筛选";
+  $("submitHint").textContent=multi ? "双轮复核不提交" : "逐岗选原版 PDF，求职信文本框用 OpenRouter 定制";
   if(config?.thresholds){
     const limits=config.thresholds;
     $("policy").textContent=multi
-      ? "双轮复核会将岗位和 env/harness_profile.json 中的技术摘要发给 OpenRouter。请先脱敏，累计上限 5 美元。"
+      ? "双轮复核会将岗位和 env/plain_text_resume.yaml 中的技术摘要发给 OpenRouter。请先脱敏，累计上限 5 美元。"
       : "工程 / AI ≥ "+limits.engineering+" 分，其他 ≥ "+limits.other+" 分。忽略年龄和工龄，排除金融业务及其他硬条件不符的岗位。";
   }
   if(jobsdb && config?.thresholds) $("policy").textContent+=generate
-    ? " 请先启动 Resume Matcher，并确认 JobsDB 允许本次自动操作。"
+    ? " 请确认 JobsDB 允许本次自动操作。"
     : " 请先确认 JobsDB 允许本次自动检索。";
   $("start").textContent = $("submit").checked ? (jobsdb ? "完整申请 · 真实投递" : "启动真实投递")
     : $("draft").checked ? "开始筛选并生成草稿" : "开始筛选";
@@ -111,7 +111,7 @@ function render(s) {
     $("current").textContent = s.keyword || "准备中";
     $("summary").textContent = duration(plan.hours)+" · "+(plan.headless?"无头":"有头")+" · "+config.models[plan.model];
     $("scores").hidden = s.scored === undefined;
-    $("scores").textContent = '模型评分 '+s.scored+' 个 · 通过 '+s.passed+' 个 · 未送模型 '+s.unscored+' 个';
+    $("scores").textContent = '模型评分 '+s.scored+' 个 · 通过 '+s.passed+' 个 · 未送模型 '+s.unscored+' 个 · 尚未完成 '+Math.max(0,s.found-s.scanned)+' 个';
     $("audit").hidden = !s.audit_file || !(s.scored+s.unscored);
     $("audit").textContent = "本轮筛选记录 · "+s.audit_file;
     const count = plan.submit?s.sent:s.matched;
@@ -273,7 +273,7 @@ $("form").onsubmit=e=>{
     plan.keywords.join(" → ");
   if(site==="jobsdb"){
     ask("确认启动 JobsDB 完整申请？",scope+
-        "\n\n双轮复核后，为匹配的职位生成定制 CV 和纯文本求职信。首次使用的简历版本可能上传为 Resume.pdf。"+
+        "\n\n双轮复核后，为匹配的职位选择原版 PDF 并定制纯文本求职信。首次使用的简历版本可能上传为 Resume.pdf。"+
         "\n\n核验通过后将自动向雇主提交，不逐份询问。关闭网页后任务仍会运行。"+
         "\n\n请确认已获 JobsDB 平台授权，允许本次自动检索与真实投递。",start,"已获授权，确认投递");
     return;

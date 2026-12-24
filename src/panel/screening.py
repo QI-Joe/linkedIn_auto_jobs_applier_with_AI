@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING
 import json
 import re
 
-from src.jobsdb.fit import CANDIDATE_SKILLS, MIN_SCORE, block_reason, role_match, language_requirement
+from src.jobsdb.fit import MIN_SCORE, block_reason, role_match, language_requirement
 from src.utils.job import Job
 
 if TYPE_CHECKING:
@@ -27,6 +27,28 @@ TECHNICAL_TITLE = re.compile(
     re.I,
 )
 
+# 让模型阅读技术管理岗位的实际职责。仅移除前置拦截，不直接授予通过分数。
+MANAGER = re.compile(r"\b(?:manager|product owner)\b|经理|經理|主管", re.I)
+# 只识别明确的职能名，保险或金融行业的 AI 产品经理仍应交给模型看职责。
+NON_DELIVERY = re.compile(
+    r"\b(?:finance|financial|hr|human resources|sales|wealth|portfolio|investment|insurance)\s+manager\b"
+    r"|(?:人事|人力資源|人力资源|銷售|销售|財務|财务|理財|理财|保險|保险)(?:經理|经理|主管)", re.I)
+DELIVERY_AREA = re.compile(
+    r"\b(?:ai|genai|llms?|machine learning|data science|analytics|digital|product|solutions?|"
+    r"automation|technical|technology|engineering|software|applications?|platform|systems?|it delivery)\b"
+    r"|人工智能|大模型|大語言模型|大语言模型|产品|產品|方案|研發|研发|技術|技术|交付|數據|数据", re.I)
+DELIVERY_DUTY = re.compile(
+    r"\b(?:build|develop|implement|deploy|integrate|deliver|launch|roll out|prototype|design)\w*\b"
+    r"|開發|开发|設計|设计|落地|部署|交付|集成|整合|上线|上線", re.I)
+
+
+def delivery_role(job: Job) -> bool:
+    if not MANAGER.search(job.title) or NON_DELIVERY.search(job.title):
+        return False
+    return bool(DELIVERY_AREA.search(job.title) or re.search(r"\bIT Manager\b", job.title, re.I) or
+                (DELIVERY_AREA.search(job.description) and DELIVERY_DUTY.search(job.description)))
+
+
 # 仅处理送评分的副本，不改变原始岗位、资料或雇主问题答案。
 _NUMBER = r"(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|[一二三四五六七八九十兩两]+)"
 _RANGE = rf"{_NUMBER}(?:\s*(?:(?:[-–—~至到]|to)\s*{_NUMBER}|or more|or above))?\s*\+?"
@@ -44,7 +66,7 @@ def scoring_text(text: str) -> str:
     return _DURATION.sub(" ", text)
 
 
-PANEL_SCREEN = CANDIDATE_SKILLS + """
+PANEL_SCREEN = """
 Ignore age, graduation dates, career stage, seniority labels and ALL duration
 or years-of-experience requirements, even when mandatory. They must NEVER
 lower the score, affect the category, or be cited as a gap. Assess engineering
@@ -57,12 +79,18 @@ Pick one category, in this priority order:
 - finance: primarily investment decisions, trading/portfolio strategy, banking
   sales, financial advice, accounting, insurance or wealth management. Exclude
   these even if they use AI. Pure software at a bank is NOT finance.
-- blocked: primarily people management, sales targets, executive ownership or
+- blocked: people administration without substantive technical delivery, sales targets, executive ownership or
   explicit eligibility barriers such as mandatory current enrollment without
   evidence. Never infer current enrollment or invent credentials. Intern or
   graduate in a title alone is NOT proof of a student-only restriction.
-  Mentoring, leading technical delivery, owning architecture or a Lead title
-  do NOT mean line management. Judge what the person builds.
+  Manager, Assistant Manager, Senior Manager and Product Owner titles are eligible.
+  Evaluate the product or solution delivered. Treat LLM application development,
+  AI adoption, technical product launches, solution design, integration, rollout
+  and workflow automation as engineering even when the manager also leads a team,
+  coordinates vendors or owns a roadmap. Daily coding is not required. A concrete
+  transferable delivery skill can justify a stretch score of 6-7. Missing previous
+  management titles or direct reports alone must not block these roles. Do not
+  infer management experience. Pure sales, staffing and status reporting do not qualify.
   For engineering jobs, Cantonese is a separate interview risk. Do not block
   or lower technical fit for it. Never claim fluency. For non-engineering
   jobs, an explicit unmet mandatory language requirement is a barrier.
@@ -155,10 +183,13 @@ def local_reason(job: Job) -> str:
         return "公司在排除列表中"
     if match := FINANCE_TITLE.search(job.title):
         return "金融业务类岗位 · " + match.group()
-    technical = bool(TECHNICAL_TITLE.search(job.title))
-    reason = block_reason(job.title, job.description, ignore_seniority=True, technical=technical)
+    delivery = delivery_role(job)
+    technical = bool(TECHNICAL_TITLE.search(job.title)) or delivery
+    reason = block_reason(job.title, job.description, ignore_seniority=True, technical=technical,
+                          delivery_manager=delivery)
     if reason == "role or seniority":
-        return "职位名称命中岗位限制 · " + role_match(job.title, ignore_seniority=True, technical=technical).group()
+        match = role_match(job.title, ignore_seniority=True, technical=technical, delivery_manager=delivery)
+        return "职位名称命中岗位限制 · " + match.group()
     return {"": "", "language requirement": "命中粤语要求",
             "management or sales": "命中团队管理或销售职责",
             "missing evidence": "岗位名称或职责内容不足"}[reason]
@@ -166,6 +197,6 @@ def local_reason(job: Job) -> str:
 
 def assess_reply(job: Job, text: str) -> Decision:
     decision = parse_decision(text)
-    if TECHNICAL_TITLE.search(job.title) and language_requirement(job.description):
+    if (TECHNICAL_TITLE.search(job.title) or delivery_role(job)) and language_requirement(job.description):
         return Decision(decision.score, decision.reason + " · 注意岗位有粤语要求", decision.category, decision.resume)
     return decision

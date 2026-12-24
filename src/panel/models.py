@@ -1,5 +1,4 @@
 """只有此适配器读取模型凭证。筛选职位与技术答题共用同一供应商配置。"""
-import json
 from pathlib import Path
 
 from src.panel.config import MODELS
@@ -8,19 +7,15 @@ from src.utils.job import Job
 
 
 def screening_prompt(path: Path) -> str:
-    """只接受明确的在读状态，不把整份本地资料或任意指令送给模型。"""
-    if not path.exists():
-        return PANEL_SCREEN
-    profile = json.loads(path.read_text(encoding="utf-8-sig"))
-    if not isinstance(profile, dict) or type(profile.get("postgraduate_enrolled")) is not bool:
-        raise ValueError("screening_profile.json 的 postgraduate_enrolled 需要布尔值")
-    if not profile["postgraduate_enrolled"]:
-        return PANEL_SCREEN
-    return PANEL_SCREEN + """
-Confirmed candidate fact: currently enrolled in a postgraduate program
-(master's or doctorate). Meets current student and master's-or-above enrollment
-requirements. An existing degree does not contradict current enrollment.
-Do not infer a specific degree, school, graduation date or full-time status."""
+    """只传技术证据和在读状态，不发送私人资料或投递偏好。"""
+    from src.harness.candidate import load_profile
+    from src.panel.profile_answers import postgraduate_enrolled
+
+    profile = load_profile(path)
+    facts = [fact.detail for fact in profile.facts.values()]
+    facts.extend(s for s in profile.eligibility if s != "not currently enrolled as a postgraduate")
+    status = "currently enrolled" if postgraduate_enrolled(path.parent) else "not currently enrolled"
+    return PANEL_SCREEN + f"\nConfirmed postgraduate status: {status}.\nCandidate evidence:\n" + "\n".join(facts)
 
 
 class Screen:
@@ -30,15 +25,15 @@ class Screen:
     def __init__(self, model: str) -> None:
         if model == "harness":
             from src.harness.router import Router
-            from src.harness.screen import Profile
+            from src.harness.candidate import load_profile
 
-            self.profile = Profile.load(Path("env/harness_profile.json"))
-            self.router = Router()
+            self.profile = load_profile()
+            self.router = Router(retries=1)
             return
         from src.live_cli import ConfigValidator
         from src.utils.simplifed_gpt import SimplifedGPT
 
-        self.prompt = screening_prompt(Path("env/screening_profile.json"))
+        self.prompt = screening_prompt(Path("env/plain_text_resume.yaml"))
         provider, name, _ = MODELS[model]
         path = Path("env/secrets.yaml")
         settings = ConfigValidator.validate_yaml_file(path) if path.exists() else {}

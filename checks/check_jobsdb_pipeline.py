@@ -29,7 +29,8 @@ class JobsDBPipelineTests(unittest.TestCase):
         self.send = Mock(return_value="SUCCESS")
         for change in (
             patch.object(pipeline.browser, "detail", side_effect=lambda driver, task, page, card: card),
-            patch("src.harness.workflow.ensure_jobsdb_draft", self.prepare),
+            patch("src.panel.pipeline.select_resume", return_value=("AI", "sample")),
+            patch("src.harness.application.ensure_materials", self.prepare),
             patch("src.panel.apply.send", self.send),
         ):
             change.start()
