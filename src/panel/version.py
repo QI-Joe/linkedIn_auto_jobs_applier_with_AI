@@ -9,6 +9,8 @@ def fingerprint() -> str:
     digest = sha256()
     sources = list((ROOT / "src").rglob("*.py"))
     sources.extend((ROOT / "src/panel/static").glob("*.*"))
+    sources.extend((ROOT / "src/frontend/static").glob("*.*"))
+    sources.append(ROOT / "src/frontend/capture.js")
     sources.extend([ROOT / "skills/linkedin-answers/SKILL.md", ROOT / "inspect_job_snapshot.py"])
     for path in sorted(sources):
         digest.update(path.relative_to(ROOT).as_posix().encode())

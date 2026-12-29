@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>职位浏览 · 香港</title>
+<link rel="stylesheet" href="/panel.css">
+<link rel="stylesheet" href="/frontend.css">
+<script defer src="/frontend.js"></script>
+</head>
+<body>
+<header><div class="bar"><a href="/" class="browse">← 投递工作台</a><b>香港职位浏览</b>
+<button id="close" class="subtle">关闭专用 Chrome</button></div></header>
+<main>
+<div class="intro"><h1>搜索与页面检查</h1><span>只读模式 · 不填写、不上传、不投递</span></div>
+<div class="layout">
+<section class="card">
+<h2>搜索范围</h2>
+<div class="tabs"><button data-site="indeed" aria-pressed="true">Indeed HK</button>
+<button data-site="ctgoodjobs" aria-pressed="false">CTgoodjobs</button></div>
+<label for="group">按方向选词</label><select id="group"></select>
+<div id="terms" class="line"></div>
+<label for="keywords">关键词队列 <span>每行一个</span></label>
+<textarea id="keywords" rows="4" spellcheck="false">AI Engineer
+Python Developer
+Analyst Programmer</textarea>
+<button id="build">更新搜索链接</button>
+<div id="queue"></div>
+<p class="hint">点击词条，在专用 Chrome 中搜索并读取。下方网址仅供普通浏览。新增数按站点和职位编号去重，关闭专用 Chrome 后重置。</p>
+</section>
+<div class="stack">
+<section class="card">
+<div class="line"><button id="read">读取当前页</button><select id="tab" aria-label="专用窗口标签页"><option value="">当前标签页</option></select>
+<button id="list">返回列表</button><button id="next" disabled>下一页</button></div>
+<p class="hint">手动切换职位、展开菜单或进入申请页后，可选择对应标签页再次读取。部分申请按钮可能直接投递。</p>
+<p id="status" role="status">请选择一个搜索词。</p>
+<div id="saved"></div><div id="results"></div>
+</section>
+<section class="card">
+<div class="heading"><h2>控件清单</h2><span id="count"></span></div>
+<div class="row"><input id="filter" type="search" aria-label="筛选控件" placeholder="搜索文字、问题或控件类型">
+<select id="action" aria-label="按用途筛选"><option value="">所有用途</option></select></div>
+<div id="items"></div>
+</section>
+</div>
+</div>
+</main>
+</body>
+</html>

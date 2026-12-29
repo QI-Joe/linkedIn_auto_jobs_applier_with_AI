@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 from threading import Thread
 
+from src.frontend.session import Explorer
+
 from src.panel.config import HOURS, MODELS
 from src.panel.version import RUNNING, fingerprint
 from src.panel.runner import Engine, Task
@@ -13,12 +15,21 @@ from src.panel.screening import THRESHOLDS
 STATIC = Path(__file__).parent / "static"
 FILES = {"/": ("index.html", "text/html"), "/panel.css": ("panel.css", "text/css"),
          "/panel.js": ("panel.js", "text/javascript")}
+FRONTEND = Path(__file__).parents[1] / "frontend" / "static"
+PAGES = {"/frontend": ("index.html", "text/html"), "/frontend.css": ("frontend.css", "text/css"),
+         "/frontend.js": ("frontend.js", "text/javascript")}
 
 
 class Server(ThreadingHTTPServer):
     def __init__(self, engine: Engine, port: int) -> None:
         self.engine = engine
+        self.explorer = Explorer()
         super().__init__(("127.0.0.1", port), Handler)
+
+    def server_close(self) -> None:
+        super().server_close()
+        with self.explorer.lock:
+            self.explorer.close()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -52,6 +63,9 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path in FILES:
             name, mime = FILES[self.path]
             self.reply((STATIC / name).read_bytes(), mime)
+        elif self.path in PAGES:
+            name, mime = PAGES[self.path]
+            self.reply((FRONTEND / name).read_bytes(), mime)
         elif self.path == "/api/config":
             self.output(dict(build=RUNNING, hours=HOURS, thresholds=THRESHOLDS, models={k: m[2] for k, m in MODELS.items()}))
         elif self.path == "/api/status":
@@ -76,7 +90,8 @@ class Handler(BaseHTTPRequestHandler):
                 or self.headers.get_content_type() != "application/json"):
             self.reject_post(403)
             return
-        if self.path not in ("/api/start", "/api/stop", "/api/resume", "/api/shutdown", "/api/preview", "/api/decide"):
+        if self.path not in ("/api/start", "/api/stop", "/api/resume", "/api/shutdown", "/api/preview",
+                             "/api/decide", "/api/frontend"):
             self.reject_post(404)
             return
         try:
@@ -86,8 +101,19 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(size))
             if not isinstance(data, dict):
                 raise ValueError("需要 JSON 对象")
-            if self.path == "/api/decide" and not self.headers.get("Origin"):
+            if self.path in {"/api/decide", "/api/frontend"} and not self.headers.get("Origin"):
                 self.output({}, 403)
+                return
+            if self.path == "/api/frontend":
+                explorer = self.server.explorer
+                with explorer.lock:
+                    if data.get("action") not in ("close", "plan"):
+                        if self.server.engine.closing or self.server.engine.status()["state"] not in ("idle", "done", "stopped"):
+                            raise ValueError("专用 Chrome 被投递任务占用，不能启动只读浏览")
+                        if fingerprint() != RUNNING:
+                            raise ValueError("代码已更新，请重新运行 Start-Panel.cmd")
+                    result = explorer.command(data)
+                self.output(result)
                 return
             if self.path == "/api/preview":
                 if not self.headers.get("Origin"):
@@ -97,7 +123,14 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if self.path in {"/api/start", "/api/resume"} and fingerprint() != RUNNING:
                 raise ValueError("工作台代码已更新，请先停止旧任务，再运行 Start-Panel.cmd 并刷新页面")
-            self.server.engine.command(self.path.rsplit("/", 1)[1], data)
+            action = self.path.rsplit("/", 1)[1]
+            if action in ("start", "resume"):
+                with self.server.explorer.lock:
+                    if self.server.explorer.driver is not None:
+                        raise ValueError("请先在职位浏览页关闭专用 Chrome")
+                    self.server.engine.command(action, data)
+            else:
+                self.server.engine.command(action, data)
         except (ValueError, RecursionError) as exc:
             self.output({"error": str(exc) if type(exc) is ValueError else "请求格式不正确"}, 400)
             return

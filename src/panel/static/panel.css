@@ -14,6 +14,9 @@ header{background:white;border-bottom:1px solid var(--line)}
 .bar{height:72px;gap:20px}
 .brand{font-size:18px;font-weight:700;gap:12px;margin-right:auto}
 .brand svg{width:36px}
+.browse{color:var(--green);font-weight:600;text-decoration:none}
+.browse:hover{text-decoration:underline}
+@media(max-width:720px){header .bar{height:auto;min-height:72px;flex-wrap:wrap;gap:10px;padding:12px 0}.browse{order:5;width:100%}}
 #connection,.heading>span,.intro span,.hint,footer,label span,#tip{font-size:13px;font-weight:400;color:var(--muted)}
 #connection:before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:#d9a244;margin-right:8px}
 #connection.on:before{background:#159a73;box-shadow:0 0 0 4px #e5f7ef}
