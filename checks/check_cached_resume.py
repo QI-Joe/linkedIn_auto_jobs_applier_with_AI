@@ -130,6 +130,7 @@ class LinkedInCacheTests(unittest.TestCase):
             source = root / "AI.pdf"
             source.write_bytes(b"demo")
             task, job, db = Mock(), Mock(), Mock()
+            task.id = "linkedin-retry-test"
             db.path = root / "history.sqlite3"
             task.retry_id = job.get_platform_data.return_value = "123"
             with patch("src.panel.apply.resume_source", return_value=source), \

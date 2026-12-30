@@ -100,10 +100,22 @@ class JobsDBPrepareTests(unittest.TestCase):
         self.assertEqual(self.router.ask.call_count, 4)
         self.assertEqual(original, {file: file.read_bytes() for file in self.folder.iterdir()})
 
+    def test_language_warning_is_not_a_second_rejection(self) -> None:
+        self.verdict = replace(self.verdict, reason="粤语要求需另核对")
+        self.assertEqual(self.ensure(), "created")
+
+    def test_cross_domain_uses_sources_without_inventing_direct_fit(self) -> None:
+        audit = self.verdict.assessment
+        duties = [d.model_copy(update={"fit": "gap", "fact": None}) for d in audit.duties]
+        target = audit.model_copy(update={"duties": duties, "technical_duty": duties[0].quote})
+        self.verdict = replace(self.verdict, assessment=target, action="stretch", evidence=())
+        self.assertEqual(self.ensure(), "created")
+        self.assertEqual(self.ensure(), "reused")
+
     def test_reject_unclear_or_contradictory_verdict_before_any_write(self) -> None:
         original = self.verdict
         for update in (dict(model_called=False), dict(action="review"), dict(evidence=("python",)),
-                       dict(reason="粤语要求需另核对"), dict(assessment=None),
+                       dict(assessment=None),
                        dict(assessment=original.assessment.model_copy(update={"eligibility": "check"})),
                        dict(assessment=original.assessment.model_copy(update={"resume": "Chinese"}))):
             self.verdict = replace(original, **update)

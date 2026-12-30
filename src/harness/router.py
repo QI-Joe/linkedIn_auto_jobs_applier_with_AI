@@ -112,11 +112,13 @@ class Router:
     def ask(self, stage: str, instruction: str, data: dict, *, model: str = FLASH,
             tokens: int = 1100) -> dict:
         # 每次请求单独预占，重试只包住模型调用，绝不包含上传或提交。
-        for attempt in range(self.retries + 1):
+        # 求职信每次只请求一次，保留其他阶段的临时故障重试。
+        retries = 0 if stage == "letter" else self.retries
+        for attempt in range(retries + 1):
             try:
                 return self._request(stage, instruction, data, model, tokens)
             except TemporaryFailure:
-                if attempt == self.retries:
+                if attempt == retries:
                     raise
                 time.sleep(1 + attempt)
         raise ValueError("模型重试次数须非负")

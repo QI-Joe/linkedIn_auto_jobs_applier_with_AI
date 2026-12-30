@@ -1,8 +1,10 @@
 """只在工作线程内按需截图。HTTP 线程不能取得浏览器句柄或操作页面。"""
+from base64 import b64decode
 from datetime import datetime
+from pathlib import Path
 from threading import Lock, Timer
 import time
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from selenium.common.exceptions import WebDriverException
 from selenium.webdriver.common.by import By
@@ -77,14 +79,35 @@ class Preview:
             self.timer.daemon = True
             self.timer.start()
 
-    def read_image(self, driver: WebDriver, approval_job: str) -> str | None:
+    def archive(self, driver: WebDriver, batch: str, job_id: str, stage: str) -> bool:
+        """程序投递失败或成功时保留本机证据，截图失败不能改变提交状态。"""
+        if not batch.isalnum() or not job_id.isdigit() or stage not in {"failure", "receipt", "unknown", "detail"}:
+            return False
+        try:
+            data = self.read_image(driver, job_id, search_detail=stage == "detail")
+            if not data:
+                return False
+            root = Path(__file__).resolve().parents[2] / "log" / "receipts" / batch
+            root.mkdir(parents=True, exist_ok=True)
+            stamp = datetime.now().strftime("%H%M%S%f")
+            (root / f"{job_id}-{stage}-{stamp}.jpg").write_bytes(b64decode(data, validate=True))
+            return True
+        except (OSError, ValueError, WebDriverException, KeyError, TypeError):
+            return False
+
+    def read_image(self, driver: WebDriver, approval_job: str, *, search_detail: bool = False) -> str | None:
         # 只读专用浏览器的招聘页视口，拒绝登录、验证及跳转页面。
         try:
             url = driver.current_url
             page = urlsplit(url)
             if page.scheme != "https" or page.netloc != self.host:
                 return None
-            if approval_job and page.path.rstrip("/") != f"/jobs/view/{approval_job}":
+            if search_detail:
+                if (self.host != "www.linkedin.com" or page.path.rstrip("/") != "/jobs/search-results"
+                        or parse_qs(page.query, keep_blank_values=True).get("currentJobId") != [approval_job]):
+                    return None
+            elif approval_job and page.path.rstrip("/") not in {
+                    f"/jobs/view/{approval_job}", f"/jobs/view/{approval_job}/apply"}:
                 return None
             job_path = page.path.startswith(("/job/", "/jobs/"))
             if self.host == "hk.jobsdb.com" and page.path.endswith("-jobs"):

@@ -398,7 +398,7 @@ class JobsDBEasyApplier(BaseEasyApplier):
                 self.driver.get(self._listing_url)
 
     def submit_review(self, button: WebElement, before_submit: Callable[[], None] | None = None,
-                      *, letter_text: str | None = None, reread: bool = False) -> str:
+                      *, letter_text: str | None = None, reread: bool = False, resume_label: str = "Resume.pdf") -> str:
         before_action()
         self._require_application_page()
         if urlsplit(self.driver.current_url).path.rstrip("/") != f"/job/{self._application_job_id}/apply/review":
@@ -407,8 +407,8 @@ class JobsDBEasyApplier(BaseEasyApplier):
             return "NEEDS_REVIEW"
         if letter_text is not None:
             from src.jobsdb.text_application import review_matches, summary_matches
-            verified = (summary_matches(self.driver, "Resume.pdf") if reread
-                        else review_matches(self.driver, "Resume.pdf", letter_text))
+            verified = (summary_matches(self.driver, resume_label) if reread
+                        else review_matches(self.driver, resume_label, letter_text))
             if not verified:
                 return "NEEDS_REVIEW"
         else:
@@ -452,7 +452,7 @@ class JobsDBEasyApplier(BaseEasyApplier):
             inputs[0].send_keys(str(source))
 
         return select_or_upload(self.driver, source, upload, self.cache_only,
-                                self.history.path.parent / "resume_versions")
+                                self.history.path.parent / "resume_versions", allow_renamed=True)
 
     def document_page_control(self) -> None:
         wait_for_upload_fields(self.driver)

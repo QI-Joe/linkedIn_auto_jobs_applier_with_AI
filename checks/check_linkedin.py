@@ -128,7 +128,7 @@ class LinkedInTests(unittest.TestCase):
                     dialog.text = Path(path).name
             field.send_keys.side_effect = attach
             with patch("src.linkedin.review.scraper") as dom:
-                dom.easy_apply_button.return_value = Mock(text="Easy Apply")
+                dom.application_entry.return_value = Mock(text="Easy Apply")
                 final = (dialog, "Submit application", finish)
                 dom.dialog_step.side_effect = [(dialog, "Review", button), final, final]
                 dom.step_key.side_effect = lambda dialog, label: (label,)
@@ -160,6 +160,29 @@ class LinkedInTests(unittest.TestCase):
         self.assertIs(easy_apply_button(self.browser), ready)
         stale.click.assert_not_called()
         ready.click.assert_not_called()
+
+    def test_closed_listing_does_not_queue_retry_or_click_recommendation(self) -> None:
+        from src.linkedin.scraper import closed_header
+        from src.linkedin.review import ReviewTrace
+        self.assertFalse(closed_header("Engineer\nAbout the job\nNo longer accepting applications"))
+        self.assertFalse(closed_header("Engineer\nSimilar jobs\n暂不接受申请"))
+        self.assertTrue(closed_header("Engineer\n暂不接受申请。"))
+        node = Mock(text="Engineer\nNot currently accepting applications")
+        self.browser.find_elements.return_value = [node]
+        trace = ReviewTrace(report=Mock())
+        package = Package.load(self.resume.parent, self.history)
+        self.assertEqual(review(self.browser, self.history, package, True, 2, trace=trace), "SKIPPED")
+        self.assertFalse(trace.retryable)
+        node.click.assert_not_called()
+
+    def test_missing_button_remains_retryable(self) -> None:
+        from src.linkedin.review import ReviewTrace
+        trace = ReviewTrace(report=Mock())
+        package = Package.load(self.resume.parent, self.history)
+        with patch("src.linkedin.review.ready_entry", side_effect=TimeoutException):
+            self.assertEqual(review(self.browser, self.history, package, False, 2, trace=trace), "NEEDS_REVIEW")
+        self.assertTrue(trace.retryable)
+        self.assertIn("Easy Apply", trace.reason)
 
     def test_wrong_file_field(self) -> None:
         from src.linkedin.scraper import resume_input

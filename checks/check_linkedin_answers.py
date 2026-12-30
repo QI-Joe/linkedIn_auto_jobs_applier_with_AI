@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 from src.linkedin.questions import complete_step
 from src.linkedin import scraper
 from src.panel import answers
-from src.panel.linkedin_answers import LinkedInAnswers, validate_reply
+from src.panel.linkedin_answers import LinkedInAnswers
 from pathlib import Path
 
 
@@ -61,7 +61,7 @@ class QuestionTests(TestCase):
         resolve = LinkedInAnswers("Software Engineer", "deepseek", Mock(), Path("unused-profile"))
         resolve.client = Mock()
         resolve.client.invoke.return_value.content = '{"answer":"I built a Python API.","evidence":[0]}'
-        with patch("src.panel.linkedin_answers.facts", return_value=["Built a Python API."]):
+        with patch("src.panel.semantic_answers._facts", return_value=["Built a Python API."]):
             self.assertEqual(resolve("Describe a software project", [], "textarea"), "I built a Python API.")
             self.assertIsNone(resolve("Describe your current salary", [], "text"))
             self.assertIsNone(resolve("Describe your visa status", [], "text"))
@@ -70,9 +70,13 @@ class QuestionTests(TestCase):
             resolve.client.invoke.assert_called_once()
 
     def test_refuse_invalid_or_unverifiable_outputs(self) -> None:
-        for raw in ('{}', 'oops', '{"answer":"Yes","evidence":[5]}',
-                    '{"answer":"Yes","evidence":[]}', '{"answer":"Other","evidence":[0]}'):
-            self.assertIsNone(validate_reply(raw, ["Yes", "No"], "radio", ["Python"]))
-        self.assertIsNone(validate_reply('{"answer":"I made 60 tools","evidence":[0]}', [], "text", ["Python"]))
-        self.assertEqual(validate_reply('{"answer":["Git","Python"],"evidence":[0]}',
-                                       ["Git", "Python"], "checkbox", ["Git and Python"]), ["Git", "Python"])
+        bot = LinkedInAnswers("Software Engineer", "deepseek", Mock(), Path("unused-profile"))
+        bot.profile = {"projects": [{"description": "Git and Python"}]}
+        for raw in ('{}', 'oops', '{"answer":"A","evidence":[5]}',
+                    '{"answer":"A","evidence":[]}', '{"answer":"Other","evidence":[0]}'):
+            bot.ask = Mock(return_value=raw)
+            self.assertIsNone(bot("Any programming experience?", ["Yes", "No"], "radio"))
+        bot.ask = Mock(return_value='{"answer":"I made 60 tools","evidence":[0]}')
+        self.assertIsNone(bot("Describe your work", [], "text"))
+        bot.ask = Mock(return_value='{"answer":["A","B"],"evidence":[0]}')
+        self.assertEqual(bot("Which tools?", ["Git", "Python"], "checkbox"), ["Git", "Python"])

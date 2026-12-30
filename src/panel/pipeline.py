@@ -47,7 +47,7 @@ def prepare_materials(task: Task, screen: Screen, job: Job, decision: Decision) 
         action = "已生成" if outcome == "created" else "已核验并复用"
         task.attachment(job, decision.resume, f"原版简历 {decision.resume} · {action}求职信 · {folder}")
     except TemporaryFailure as exc:
-        raise DocumentCheck(f"求职信生成重试后仍失败 · {exc}") from None
+        raise DocumentCheck(f"求职信生成请求失败 · {exc}") from None
     except ServiceFailure as exc:
         raise Pause(f"{key} · {exc}") from None
     except DocumentCheck:
@@ -114,6 +114,9 @@ def process(task: Task, driver: WebDriver, db: JobHistory, screen: Screen,
     job = browser.detail(driver, task, page, card)
     if not job:
         if plan.platform == "linkedin":
+            if getattr(plan, "auto_confirm", False) is True:
+                if task.preview.archive(driver, task.id, key, "detail"):
+                    task.note(f"{key} · 详情核实失败，已保存截图至 log/receipts/{task.id}")
             return defer("未能核实职位详情")
         return skip("未能核实职位详情")
     task.preview.capture(driver, f"{key} · 职位详情")
@@ -192,7 +195,12 @@ def deliver(task: Task, driver: WebDriver, db: JobHistory, job: Job,
     from src.panel.apply import Review, send
     from src.panel.documents import LetterCheckError
     try:
-        result = send(driver, db, job, guard, task, decision.resume)
+        try:
+            result = send(driver, db, job, guard, task, decision.resume)
+        except Exception:
+            if getattr(plan, "auto_confirm", False) is True:
+                task.preview.archive(driver, task.id, key, "unknown")
+            raise
     except TemporaryFailure as exc:
         result = Review(f"模型答题或写信重试后仍失败 · {exc}")
     except ServiceFailure as exc:
@@ -214,6 +222,9 @@ def deliver(task: Task, driver: WebDriver, db: JobHistory, job: Job,
             import traceback
             frame = traceback.extract_tb(exc.__traceback__)[-1]
             result = Review(f"申请核验失败 · {frame.name} 第 {frame.lineno} 行")
+    if getattr(plan, "auto_confirm", False) is True and result != "SUCCESS":
+        if task.preview.archive(driver, task.id, key, "failure"):
+            task.note(f"{key} · 已保存异常页截图至 log/receipts/{task.id}")
     if task.retries:
         if isinstance(result, Review) and result.retryable:
             if task.retries.schedule(key, decision, datetime.now(timezone.utc)):

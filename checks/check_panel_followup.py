@@ -21,18 +21,18 @@ from src.preparation.history import JobHistory
 
 
 class PanelFollowupTests(TestCase):
-    def test_technical_duties_not_staff_management(self) -> None:
+    def test_management_titles_and_duties_reach_the_model(self) -> None:
         card = job("1")
         card.description = "Mentor senior engineers. Own the technical architecture for ML APIs."
         for title in ("AI Solution Architect", "Tech Lead", "Lead Engineer", "AI Agent Engineer"):
             card.title = title
             self.assertFalse(local_reason(card))
         card.description = "Manage a team of ten people and deliver software."
-        self.assertTrue(local_reason(card))
+        self.assertFalse(local_reason(card))
         card.title = "AI Engineering Manager"
         self.assertFalse(local_reason(card))
         card.title = "HR Manager"
-        self.assertTrue(local_reason(card))
+        self.assertFalse(local_reason(card))
 
     def test_language_risk_visible(self) -> None:
         card = job("1")

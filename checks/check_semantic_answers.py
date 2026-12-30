@@ -62,21 +62,19 @@ class SemanticAnswersTests(TestCase):
                                          max_length=10), "Ethereum")
 
     def test_unsupported_claims_and_invalid_evidence(self) -> None:
-        for raw in [reply("I trained a model on 500 samples.", 0), reply("I used Snowflake.", 0),
-                    reply("I used ClickHouse.", 0), reply("I used Databricks.", 0),
-                    reply("I deployed on AWS.", 0), reply("I programmed in Java.", 0),
-                    reply("I hold a PhD.", 0), reply("I used SQL.", 2), reply("I used SQL.", -1),
+        for raw in [reply("I trained a model on 500 samples.", 0), reply("I hold a PhD.", 0),
+                    reply("I used SQL.", -1),
                     reply("I used SQL.", True), reply("I used SQL."), reply("I used SQL.", 7)]:
             ask = Mock(return_value=raw)
             self.assertIsNone(semantic_answer(self.profile, "Describe your projects", [], "text", ask), raw)
-            self.assertEqual(ask.call_count, 2)
+            self.assertEqual(ask.call_count, 3)
 
     def test_choice_constraints(self) -> None:
-        for raw in [reply(["A", "B"], 0), reply(["B", "B"], 0), reply(["C"], 0), reply(["Z"], 0)]:
+        for raw in [reply(["A", "B"], 0), reply(["B", "B"], 0), reply(["C"], -1), reply(["Z"], 0)]:
             ask = Mock(return_value=raw)
             self.assertIsNone(semantic_answer(self.profile, "List your tools", ["SQL", "Python", "Azure"],
                                               "checkbox", ask, max_choices=1))
-        self.ask.return_value = reply("A", 0)
+        self.ask.return_value = reply("Z", 0)
         self.assertIsNone(semantic_answer(self.profile, "Have you worked with Java?", ["Yes", "No"],
                                           "radio", self.ask))
 
@@ -91,23 +89,22 @@ class SemanticAnswersTests(TestCase):
         self.assertIsNone(semantic_answer({}, "Write your background", [], "text", self.ask))
         self.ask.assert_not_called()
 
-    def test_either_tool_suffices_but_both_require_evidence(self) -> None:
-        self.ask.return_value = reply("B", 0)
-        for conjunction, expected in (("or", "Yes"), ("and", None)):
-            prompt = f"Have you used Python {conjunction} Java?"
+    def test_model_judges_conjunctions_and_aliases(self) -> None:
+        for prompt, choice in [("Have you used Python or Java?", "B"), ("Have you used Python and Java?", "A"),
+                               ("Have you used C++ or Java?", "A")]:
+            self.ask.return_value = reply(choice, 0)
             result = semantic_answer(self.profile, prompt, ["No", "Yes"], "radio", self.ask)
-            self.assertEqual(result, expected)
-        self.assertIsNone(semantic_answer(self.profile, "Have you used C++ or Java?", ["No", "Yes"],
-                                          "radio", self.ask))
+            self.assertEqual(result, "Yes" if choice == "B" else "No")
 
-    def test_missing_specific_tool_requires_policy_to_answer_no(self) -> None:
-        self.ask.return_value = reply("A")
+    def test_missing_specific_tool_requires_policy_and_explicit_classification(self) -> None:
+        self.ask.return_value = '{"answer":"A","basis":"unlisted_tool","evidence":[]}'
         prompt = "Have you worked with Docker?"
         options = ["No", "Yes"]
         self.assertIsNone(semantic_answer(self.profile, prompt, options, "radio", self.ask))
         self.profile["application_preferences"]["infer_related_skills"] = True
         self.assertEqual(semantic_answer(self.profile, prompt, options, "radio", self.ask), "No")
-        self.assertIsNone(semantic_answer(self.profile, "Have you worked with Python?", options, "radio", self.ask))
+        self.assertIsNone(semantic_answer(self.profile, prompt, options[::-1], "radio", self.ask))
+        self.ask.return_value = reply("A")
         self.assertIsNone(semantic_answer(self.profile, "Have you led a project?", options, "radio", self.ask))
 
     def test_required_open_field_can_recover_from_a_false_abstention(self) -> None:
@@ -118,6 +115,7 @@ class SemanticAnswersTests(TestCase):
         self.assertEqual(self.ask.call_args.args[0]["role"], "Blockchain Engineer")
 
     def test_direct_short_skill_screen_does_not_discard_a_strong_match(self) -> None:
+        self.profile["answer_policy"] = "broad"
         self.ask.side_effect = [reply("B", 0), reply("A", 0)]
         result = semantic_answer(self.profile, "Have you worked with SQL?", ["Yes", "No"], "radio", self.ask)
         self.assertEqual(result, "Yes")
@@ -130,7 +128,7 @@ class SemanticAnswersTests(TestCase):
                                  "radio", self.ask)
         self.assertEqual(result, "Yes")
 
-    def test_no_retry_on_transport_failure(self) -> None:
+    def test_bounded_recovery_on_transport_failure(self) -> None:
         self.ask.return_value = None
         self.assertIsNone(semantic_answer(self.profile, "Tell us about your work", [], "text", self.ask))
-        self.ask.assert_called_once()
+        self.assertEqual(self.ask.call_count, 3)

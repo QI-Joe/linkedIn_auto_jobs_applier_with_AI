@@ -36,8 +36,10 @@ def job_documents(job: Job, choice: str) -> tuple[Path, str]:
     return source, letter
 
 
-def ensure_materials(job: Job, profile: Profile, verdict: Verdict, router: Router, choice: str) -> str:
+def ensure_materials(job: Job, profile: Profile, verdict: Verdict | None, router: Router, choice: str) -> str:
     if job.platform == "jobsdb":
+        if verdict is None:
+            raise DocumentCheck("JobsDB 缺少岗位筛选结果")
         require_recommendation(job, profile, verdict)
     elif job.platform != "linkedin":
         raise DocumentCheck("不支持的申请平台")
@@ -48,16 +50,15 @@ def ensure_materials(job: Job, profile: Profile, verdict: Verdict, router: Route
     if profile != load_profile():
         raise DocumentCheck("筛选后主 YAML 已变化，请重新筛选")
     folder = destination(job) / "supplied"
-    if folder.exists():
-        job_documents(job, choice)
+    archive = folder.exists()
+    if archive:
+        # 原清单仍按旧绑定校验，保护手工修改。仅新格式自动稿可以直接复用。
+        _, cached = job_documents(job, choice)
         record = json.loads((folder / "manifest.json").read_text(encoding="utf8"))
-        if record.get("evidence") and set(record["evidence"]).issubset(verdict.evidence):
-            return "reused"
-        # job_documents 已核对同一岗位、PDF、主 YAML 和信件摘要。仅重新匹配到
-        # 不同经历时，备份完整的自动草稿并重写，不能覆盖手工修改。
         if folder.is_symlink() or not record.get("evidence"):
             raise DocumentCheck("原求职信无法安全归档，请核对")
-        folder.rename(folder.with_name("supplied-previous-" + uuid4().hex))
+        if record.get("letter_format") == 2 and job.company in cached and job.title in cached:
+            return "reused"
     used: list[str] = []
     try:
         letter = build_letter(job, profile, verdict, router, candidate_name(), used=used)
@@ -68,7 +69,7 @@ def ensure_materials(job: Job, profile: Profile, verdict: Verdict, router: Route
         raise DocumentCheck(f"求职信核验失败 · {exc}") from None
     if not letter.strip() or inputs != binding(job, choice, resume_source(choice)):
         raise DocumentCheck("信件为空或生成期间资料已变化")
-    record = dict(binding=inputs, evidence=used, letter=sha256(letter.encode()).hexdigest())
+    record = dict(binding=inputs, letter_format=2, evidence=used, letter=sha256(letter.encode()).hexdigest())
     folder.parent.mkdir(parents=True, exist_ok=True)
     # 两个文件同时就绪后才发布，避免中断留下半份申请。
     with TemporaryDirectory(dir=folder.parent) as tmp:
@@ -76,6 +77,9 @@ def ensure_materials(job: Job, profile: Profile, verdict: Verdict, router: Route
         staged.mkdir()
         (staged / "Cover-Letter.txt").write_bytes(letter.encode())
         (staged / "manifest.json").write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf8")
+        if archive:
+            job_documents(job, choice)
+            folder.rename(folder.with_name("supplied-previous-" + uuid4().hex))
         staged.rename(folder)
     job_documents(job, choice)
     return "created"

@@ -87,6 +87,9 @@ class CTgoodjobsFrontendTests(TestCase):
             ("expired", '<h1>This job has expired</h1>'),
             ("login", '<div role=dialog><input type=password><button>Login</button></div>'),
             ("blocked", '<title>Just a moment...</title><form id=challenge-form></form>'),
+            ("blocked", '<title>请稍候…</title><div>正在进行安全验证</div>'),
+            ("blocked", '<title>請稍候…</title><div>正在進行安全驗證</div>'),
+            ("unknown", '<title>请稍候…</title><div>Loading...</div>'),
             ("unknown", '<div>Loading...</div>'),
         ):
             with self.subTest(stage=stage):

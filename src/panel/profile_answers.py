@@ -3,10 +3,12 @@ from collections.abc import Callable
 from pathlib import Path
 import re
 
-from src.linkedin.field_spec import FieldSpec
-from src.panel.jobsdb_choices import confirmed_years, duration_decision
-from src.panel.answer_fallback import TENURE, supplement
-from src.panel.answers import monthly_salary, supported_answer
+from src.linkedin.field_spec import FieldSpec, duration_field
+from src.panel.answer_memory import attach_memory
+from src.panel.experience_review import decide
+from src.panel.answer_fallback import supplement
+from src.panel.answers import monthly_salary
+from src.panel.answer_trace import Trace
 from src.preparation.matching import read_mapping
 
 
@@ -15,6 +17,7 @@ def load_profile(directory: Path = Path("env")) -> dict:
     if not resume.is_file():
         return {}
     profile = read_mapping(resume)
+    attach_memory(profile, directory)
     for key in ("application_preferences", "confirmed_answers", "VisaInHK"):
         if not isinstance(profile.get(key, {}), dict):
             raise ValueError(f"{resume.name} 的 {key} 须为映射")
@@ -35,8 +38,9 @@ def postgraduate_enrolled(directory: Path = Path("env")) -> bool:
 
 def jobsdb_answers(questions: list[dict], directory: Path = Path("env"), *,
                    ask: Callable[[str, dict], str | None] | None = None, role: str = "",
-                   report: Callable[[str, str], None] | None = None) -> dict[str, str | list[str]]:
-    """工作台技术选择题由 Flash 判断。明确事实保持本地处理，CLI 无回调时沿用本地计算。"""
+                   report: Callable[[str, str], None] | None = None,
+                   description: str = "", trace: Trace | None = None) -> dict[str, str | list[str]]:
+    """工作台技术选择题由 Flash 判断。明确事实保持本地处理，无模型时不估算年限。"""
     profile = load_profile(directory)
     answers = {}
     confirmed = profile.get("confirmed_answers", {})
@@ -44,33 +48,26 @@ def jobsdb_answers(questions: list[dict], directory: Path = Path("env"), *,
         label, kind, options = item["question"], item["type"], item["options"]
         source = "简历与确认资料"
         choices = kind in {"select", "radio", "checkbox"}
-        duration = bool(TENURE.search(label))
-        local = (not ask or not choices or not label
-                 or (duration and (confirmed_years(profile, label) is not None
-                                   or confirmed.get(label) == "No experience"))
-                 or (not duration and (label in confirmed or profile_answer(profile, label, options, kind) is not None)))
-        if local:
+        if duration_field(label) and ask:
+            limit = str(item.get("maxlength", ""))
+            spec = FieldSpec(label, kind, options, max_length=int(limit) if limit.isdigit() else None,
+                             minimum=item.get("min"), maximum=item.get("max"))
+            value, source = decide(profile, spec, ask, role, description, audit=trace)
+            if value is not None:
+                answers[label] = value
+            if report:
+                report(label, source + (f" · 年限 {value}" if value is not None else " · 未匹配"))
+            continue
+        if not ask or not choices or not label or label in confirmed or profile_answer(profile, label, options, kind) is not None:
             answers.update(answers_from_profile([item], profile))
         if label and label not in answers and ask:
-            if duration and kind in {"radio", "select"} and not local:
-                result, source = duration_decision(profile, FieldSpec(label, kind, options), ask, role)
-            elif duration and choices:
-                result = None
-                source = "已确认年限与选项不符或题型不支持"
-            else:
-                limit = str(item.get("maxlength", ""))
-                result = supplement(profile, label, options, kind, ask, role=role,
-                                    max_length=int(limit) if limit.isdigit() else None)
-                source = "Flash · 已核验" if result is not None else "无可核实的选项或题目需本地确认"
+            limit = str(item.get("maxlength", ""))
+            result = supplement(profile, label, options, kind, ask, role=role, description=description, trace=trace,
+                                max_length=int(limit) if limit.isdigit() else None)
+            source = "Flash · 已核验" if result is not None else "无有效答案，检查逐轮记录或本地确认资料"
             if result is not None:
                 answers[label] = result
         if report:
-            # 仅记录经校验的技术年限，方便事后辨认模型是否混淆了不同岗位。
-            value = answers.get(label)
-            if (TENURE.search(label) and re.search(r"experience|经[验历]|經[驗歷]", label, re.I)
-                    and isinstance(value, str)
-                    and re.fullmatch(r"(?:less than |more than )?\d{1,2}(?:[-–]\d{1,2}|\+)?(?: years?)?", value, re.I)):
-                source += " · 年限 " + value
             report(label, source if label in answers else "未匹配 · " + source)
     return answers
 
@@ -84,16 +81,12 @@ def answers_from_profile(questions: list[dict], profile: dict) -> dict[str, str 
         if not question:
             continue
         options, kind = item["options"], item["type"]
-        duration = bool(re.search(r"\b(?:years?|months?)\b.*\bexperience\b|\bexperience\b.*\b(?:years?|months?)\b",
-                                  question, re.I))
+        duration = duration_field(question)
         value = None if duration else confirmed.get(question)
         if value is None and not duration:
             value = profile_answer(profile, question, options, kind)
             if value is None and kind in {"number", "text"}:
                 value = monthly_salary(question, profile.get("application_preferences", {}))
-        if value is None:
-            mode = "number" if duration and kind == "text" else kind
-            value = supported_answer(question, options, mode, profile=profile)
         if value is None and duration and confirmed.get(question) == "No experience":
             value = "No experience"
         values = value if isinstance(value, list) else [value]
@@ -117,10 +110,16 @@ def yes_no(value: object, options: list[str]) -> str | None:
 
 def profile_answer(profile: dict, question: str, options: list[str], kind: str) -> str | list[str] | None:
     text = " ".join(question.casefold().split()).strip("* ?.")
+    notice = profile.get("availability", {}).get("notice_period")
+    unit = re.fullmatch(r"what(?: is|['’]s) your notice period \(?(?:in )?(days|weeks|months)\)?", text)
+    if unit and kind in {"number", "text", "textarea"}:
+        # 两周以内按上限填，不能把无单位的数字套用到另一张表。
+        if isinstance(notice, str) and notice.casefold() in {"within two weeks", "within 2 weeks"}:
+            return {"days": "14", "weeks": "2", "months": "0.5"}[unit[1]]
+        return None
     if re.fullmatch(r"(?:what(?: is|['’]s) your notice period|how much notice are you required to give your current employer"
-                    r"|how soon can you start(?: work)?)", text):
-        notice = profile.get("availability", {}).get("notice_period")
-        if isinstance(notice, str) and kind == "text":
+                    r"|how soon can you start(?: work)?|when is the earliest date you can start working\? \(notice period\))", text):
+        if isinstance(notice, str) and kind in {"text", "textarea"}:
             return notice
         if isinstance(notice, str) and kind in {"select", "radio"}:
             labels = {notice.casefold()}
@@ -138,14 +137,6 @@ def profile_answer(profile: dict, question: str, options: list[str], kind: str) 
         if "mandarin" in fluent and not any(o.casefold() == "mandarin" for o in options):
             fluent.add("chinese")
         return [o for o in options if o.casefold() in fluent] or None
-    if kind in {"number", "text"} and "experience_details" not in profile:
-        match = re.fullmatch(r"how many years of (?:work )?experience do you have (?:with|in|as an?) (.+)", text)
-        if match:
-            role = re.sub(r"engineering$", "engineer", match[1]).replace(" ", "_")
-            value = profile.get("DevelopRole", {}).get(role)
-            years = re.fullmatch(r"(\d+) years?", str(value))
-            if years:
-                return years[1]
     if kind not in {"select", "radio"}:
         return None
     if re.fullmatch(r"are you (?:currently )?(?:a postgraduate student|enrolled in a postgraduate program(?:me)?)", text):

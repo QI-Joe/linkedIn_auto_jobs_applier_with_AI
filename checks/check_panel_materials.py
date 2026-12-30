@@ -6,7 +6,7 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from src.jobsdb.resume_cache import select_or_upload
-from src.panel.answers import duration_choice, months_by_topic, supported_answer
+from src.panel.profile_answers import answers_from_profile
 from src.panel.documents import letter_style
 from src.panel.screening import parse_decision
 from src.preparation.attachments import CacheConflict, UploadRecord, letter_name, resume_name
@@ -29,9 +29,9 @@ class MaterialsTests(TestCase):
         profile = {"experience_details": [
             {"position": "Full Stack Software Engineer Intern", "employment_period": "07/2025 - 09/2025"},
             {"position": "Backend Engineer", "employment_period": "10/2025 - Now"}]}
-        result = supported_answer("How many years' experience do you have as a full stack developer?",
-                                  ["Less than 1 year", "1 year"], "select", profile=profile)
-        self.assertEqual(result, "Less than 1 year")
+        form = [dict(question="How many years' experience do you have as a full stack developer?",
+                     options=["Less than 1 year", "1 year"], type="select")]
+        self.assertEqual(answers_from_profile(form, profile), {})
 
     def test_selection_and_names(self) -> None:
         for name, expected in [(None, "AI"), ("Not sure", "AI"), ("Software", "Software"), ("Chinese", "Chinese")]:
@@ -92,24 +92,10 @@ class MaterialsTests(TestCase):
             with self.assertRaises(CacheConflict):
                 record.reserve()
 
-    def test_no_overlap_or_duration_roundup(self) -> None:
-        spans = [dict(position="AI Engineer", employment_period=period)
-                 for period in ["01/2022 - 02/2023", "08/2022 - 09/2023"]]
-        self.assertEqual(months_by_topic(spans)["ai engineering"], 20)
-        self.assertEqual(duration_choice(20, ["1 year", "2 years"]), "1 year")
-        self.assertEqual(duration_choice(2, ["Less than 1 year", "1 year"]), "Less than 1 year")
-        self.assertIsNone(duration_choice(10, ["1 year", "No experience"]))
-        self.assertIsNone(duration_choice(0, ["No experience", "1 year"]))
-
-    @patch("src.panel.answers.evidence", return_value=({"python", "javascript"}, {"ai engineering": 34}))
-    def test_skills_and_duration(self, _: Mock) -> None:
-        options = ["Java", "Python", "JavaScript", "None of these"]
-        self.assertEqual(supported_answer("Which of the following programming languages have you used?",
-                                          options, "checkbox"), ["Python", "JavaScript"])
-        self.assertIsNone(supported_answer("Which of the following tools have you mastered?", options, "checkbox"))
-        self.assertIsNone(supported_answer("Do you have experience using Java?", ["Yes", "No"], "radio"))
-        self.assertEqual(supported_answer("Do you have experience using Python?", ["Yes", "No"], "radio"), "Yes")
-        self.assertEqual(supported_answer("How many years of AI Engineering experience do you have?",
-                                          ["1 year", "2 years", "3 years"], "select"), "2 years")
-        self.assertIsNone(supported_answer("How many years of full-time AI Engineering experience do you have?",
-                                           ["1 year", "2 years"], "select"))
+    def test_local_profile_never_decides_technical_questions_by_keywords(self) -> None:
+        question = "Do you have experience using Python?"
+        form = [dict(question=question, options=["Yes", "No"], type="radio")]
+        profile = {"experience_details": [{"position": "Python Developer"}]}
+        self.assertEqual(answers_from_profile(form, profile), {})
+        profile["confirmed_answers"] = {question: "Yes"}
+        self.assertEqual(answers_from_profile(form, profile), {question: "Yes"})

@@ -1,3 +1,4 @@
+import json
 from typing import Any
 
 from langchain_core.output_parsers import StrOutputParser
@@ -25,6 +26,8 @@ class SimplifedGPT:
     def standard_simplified_profile_chain(self, question: dict) -> list[str]:
         if isinstance(self.job_application_profile, dict):
             # 旧版在线入口的答案也来自主 YAML，不发送原始履历或猜测选项。
+            from src.panel.answer_fallback import supplement
+            from src.panel.answer_trace import file_trace
             from src.panel.profile_answers import answers_from_profile
             prompt = question["Question"]
             options = question["options"]
@@ -32,6 +35,13 @@ class SimplifedGPT:
             kind = "checkbox" if question.get("multiple") else "select"
             form = [dict(question=prompt, options=labels, type=kind)]
             value = answers_from_profile(form, self.job_application_profile).get(prompt)
+            if not value and len(labels) >= 2 and len(set(labels)) == len(labels):
+                def ask(system: str, payload: dict) -> str:
+                    return self.llm.invoke([("system", system),
+                                            ("human", json.dumps(payload, ensure_ascii=False))]).content
+
+                value = supplement(self.job_application_profile, prompt, labels, kind, ask,
+                                   trace=file_trace("legacy-cli", "jobsdb", "", "configured"))
             if not value or len(set(labels)) != len(labels):
                 raise ValueError("主 YAML 缺少可核实的选项或选项重复")
             selected = value if isinstance(value, list) else [value]

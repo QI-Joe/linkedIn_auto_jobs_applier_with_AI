@@ -180,6 +180,10 @@ def expand_linkedin(driver: WebDriver, url: str) -> bool:
         buttons = body.find_elements(By.XPATH, selector)
         if len(buttons) != 1 or not folded_description(driver, body):
             return False
+        # WebDriver 默认滚到视口底部，LinkedIn 的悬浮消息栏可能遮住展开按钮。
+        # 只调整位置，仍通过正常的可交互性检查点击，滚动后的节点须重新核对。
+        driver.execute_script(
+            "arguments[0].scrollIntoView({block:'center', inline:'nearest', behavior:'instant'})", buttons[0])
         before_action()
         # 交互间隔内 LinkedIn 会替换首屏节点，点击前重查身份和控件。
         inspect_page(driver, "linkedin")

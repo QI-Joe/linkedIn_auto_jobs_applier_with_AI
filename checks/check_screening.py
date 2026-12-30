@@ -19,7 +19,7 @@ from src.preparation.history import JobHistory
 class ScreeningTests(unittest.TestCase):
     def test_category_thresholds(self) -> None:
         for category, score, passed in [
-            ("engineering", 5, False), ("engineering", 6, True), ("engineering", 7, True),
+            ("engineering", 3, False), ("engineering", 4, True), ("engineering", 5, True), ("engineering", 6, True), ("engineering", 7, True),
             ("other", 7, False), ("other", 8, True), ("finance", 10, False), ("blocked", 10, False),
         ]:
             value = json.dumps(dict(category=category, score=score, reason="按实际职责评估"))
@@ -64,8 +64,8 @@ class ScreeningTests(unittest.TestCase):
             self.assertEqual(card.description, original)
         self.assertEqual(screen.client.llm.invoke.call_count, 4)
         card.title = "Senior Finance Manager"
-        self.assertFalse(screen.evaluate(card).passed)
-        self.assertEqual(screen.client.llm.invoke.call_count, 4)
+        self.assertTrue(screen.evaluate(card).passed)
+        self.assertEqual(screen.client.llm.invoke.call_count, 5)
 
     def test_mask_common_formats_but_keep_technology_versions(self) -> None:
         for text in ["至少3年", "6到8年", "3–5 years", "至少十年以上", "年龄：25-35岁",
@@ -73,17 +73,16 @@ class ScreeningTests(unittest.TestCase):
             self.assertFalse(scoring_text(text).strip(), text)
         self.assertEqual(scoring_text("Python 3 and Java 17"), "Python 3 and Java 17")
 
-    def test_local_filters_do_not_spend_tokens(self) -> None:
+    def test_titles_do_not_preempt_real_coding_duties(self) -> None:
         screen = Screen.__new__(Screen)
         screen.client = MagicMock()
+        screen.client.llm.invoke.return_value.content = '{"category":"engineering","score":4,"reason":"需开发脚本"}'
         for title in ["AI Investment Analyst", "HR Manager", "AI 理財顧問"]:
             card = job("1")
             card.title = title
-            result = screen.evaluate(card)
-            self.assertIsNone(result.score)
-            self.assertTrue(result.reason)
-            self.assertFalse(result.passed)
-        screen.client.llm.invoke.assert_not_called()
+            card.description = "Build Python automation for a customer service team. Fluent Cantonese required."
+            self.assertTrue(screen.evaluate(card).passed)
+        self.assertEqual(screen.client.llm.invoke.call_count, 3)
 
     def test_delivery_manager_reaches_model_for_both_sites(self) -> None:
         screen = Screen.__new__(Screen)
@@ -105,6 +104,7 @@ class ScreeningTests(unittest.TestCase):
     def test_delivery_not_a_sales_or_finance_exemption(self) -> None:
         screen = Screen.__new__(Screen)
         screen.client = MagicMock()
+        screen.client.llm.invoke.return_value.content = '{"category":"blocked","score":2,"reason":"仅销售或行政"}'
         for title in ["Senior Finance Manager", "Portfolio Manager", "AI Sales Manager", "HR Manager"]:
             card = job("1")
             card.title = title
@@ -113,7 +113,7 @@ class ScreeningTests(unittest.TestCase):
         card.title = "AI Solutions Manager"
         card.description = "Deliver a product demo to meet a monthly sales quota."
         self.assertFalse(screen.evaluate(card).passed)
-        screen.client.llm.invoke.assert_not_called()
+        self.assertEqual(screen.client.llm.invoke.call_count, 5)
 
     def test_pipeline_audit_before_send(self) -> None:
         for site in ["jobsdb", "linkedin"]:
@@ -135,15 +135,16 @@ class ScreeningTests(unittest.TestCase):
                         card.apply_method = "Unknown"
                     if i == 1:
                         card.title = "Financial Advisor"
-                    response = dict(category="engineering", score=5 if i == 2 else 6, reason="Python 可迁移")
+                    response = (dict(category="finance", score=2, reason="金融咨询") if i == 1 else
+                                dict(category="engineering", score=3 if i == 2 else 6, reason="Python 可迁移"))
                     screen.client.llm.invoke.return_value.content = json.dumps(response)
                     pipeline.process(task, MagicMock(), db, screen, 1, card, datetime.now(timezone.utc))
-                self.assertEqual(screen.client.llm.invoke.call_count, 2)
+                self.assertEqual(screen.client.llm.invoke.call_count, 3)
                 self.assertEqual(send.call_count, int(site == "linkedin"))
                 rows = [json.loads(line) for line in task.audit_path.read_text(encoding="utf-8").splitlines()]
-                self.assertEqual([row["score"] for row in rows], [None, None, 5, 6])
+                self.assertEqual([row["score"] for row in rows], [None, 2, 3, 6])
                 self.assertEqual([row["passed"] for row in rows], [False, False, False, True])
-                self.assertEqual(rows[-1]["threshold"], 6)
+                self.assertEqual(rows[-1]["threshold"], 4)
                 self.assertNotIn("description", rows[-1])
                 self.assertIn("未确认", rows[0]["reason"])
                 self.assertIn("金融", rows[1]["reason"])
@@ -152,7 +153,7 @@ class ScreeningTests(unittest.TestCase):
                 self.assertIn("Python 可迁移", score_event)
                 task.explain(card, Decision(6, "再次评估", "engineering"))
                 state = task.snapshot()
-                self.assertEqual((state["unscored"], state["scored"], state["passed"]), (2, 2, 1))
+                self.assertEqual((state["unscored"], state["scored"], state["passed"]), (1, 3, 1))
 
     def test_no_send_on_format_or_audit_failure(self) -> None:
         with TemporaryDirectory() as tmp, patch.object(pipeline.browser, "detail", return_value=job("1")), \

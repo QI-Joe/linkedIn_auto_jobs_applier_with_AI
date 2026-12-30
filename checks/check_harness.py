@@ -157,6 +157,63 @@ class HarnessTests(unittest.TestCase):
         job = replace(position(), description="Develop vision tools. Train classifiers. Work permit required.")
         self.assertEqual(evaluate(job, self.profile, self.router).action, "review")
 
+    def test_interview_risks_reach_jobsdb_materials(self) -> None:
+        from src.jobsdb.text_application import require_recommendation
+        for kind, restriction in (
+            ("language", "Excellent command of written and spoken English and Chinese, including Cantonese and Putonghua."),
+            ("language", "Languages: Fluent spoken Cantonese for daily collaboration with Hong Kong and regional stakeholders."),
+            ("language", "Communication & Collaboration Multilingual Proficiency: Proficient in English, Cantonese, and Putonghua."),
+            ("experience", "Minimum of 8 years of data platform delivery required."),
+            ("experience", "Must have experience delivering software for the Hong Kong Government."),
+        ):
+            with self.subTest(restriction=restriction):
+                job = replace(position(), title="Operation Transformation Senior Officer",
+                              description="Build vision evaluation tools in Python. Train ML classifiers. " + restriction)
+                self.router.ask.return_value = dict(reply(), eligibility="check", barrier="@3", barrier_kind=kind,
+                                                    technical_duty="@1", reason="粤语要求需另核对")
+                verdict = evaluate(job, self.profile, self.router)
+                self.assertEqual(verdict.action, "stretch")
+                self.assertEqual(verdict.assessment.barrier_kind, kind)
+                require_recommendation(job, self.profile, verdict)
+
+    def test_unclear_technical_fit_and_corrected_rejection(self) -> None:
+        self.router.ask.side_effect = [dict(reply(), preference="avoid"),
+                                       dict(reply(), preference="unclear", technical_duty="@1")]
+        self.assertIn(evaluate(position(), self.profile, self.router).action, ("stretch", "strong"))
+
+    def test_mixed_language_and_real_hard_requirement(self) -> None:
+        for field in ("Hong Kong permanent residence", "a work permit", "current enrolment", "a licence"):
+            job = replace(position(), description=position().description + f" Fluent Cantonese and {field} required.")
+            hard = dict(reply(), eligibility="check", barrier="@4", barrier_kind="hard")
+            self.router.ask.return_value = hard
+            self.assertEqual(evaluate(job, self.profile, self.router).action, "review")
+            self.router.ask.return_value = dict(hard, eligibility="conflict")
+            self.assertEqual(evaluate(job, self.profile, self.router).action, "reject")
+            self.router.ask.side_effect = [hard, dict(reply(), barrier_kind="language")]
+            self.assertEqual(evaluate(job, self.profile, self.router).action, "review")
+            self.router.ask.side_effect = None
+
+    def test_cross_domain_target_without_invented_experience(self) -> None:
+        from src.jobsdb.text_application import require_recommendation
+        job = replace(position(), title="AI Network Engineer",
+                      description="Write code for routing on AI clusters. Design the data centre network.")
+        gap = dict(reply(), duties=[dict(quote="@1", fact=None, fit="gap")], technical_duty="@1")
+        self.router.ask.return_value = gap
+        result = evaluate(job, self.profile, self.router)
+        self.assertEqual(result.action, "stretch")
+        self.assertEqual(result.evidence, ())
+        require_recommendation(job, self.profile, result)
+        for ref in (None, "@2", "@99"):
+            self.router.ask.return_value = dict(gap, technical_duty=ref)
+            self.assertEqual(evaluate(job, self.profile, self.router).action, "review")
+
+    def test_unrelated_site_management_is_excluded(self) -> None:
+        job = replace(position(), title="Construction Site Manager",
+                      description="Supervise construction workers on site. Organize scaffolding inspections.")
+        self.router.ask.return_value = dict(reply(), role="excluded", preference="avoid",
+                                            duties=[dict(quote="@1", fact=None, fit="gap")])
+        self.assertEqual(evaluate(job, self.profile, self.router).action, "reject")
+
     def test_budget_shared_and_pending_on_network_failure(self) -> None:
         import requests
 

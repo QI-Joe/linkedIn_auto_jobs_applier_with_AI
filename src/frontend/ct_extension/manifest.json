@@ -1,0 +1,31 @@
+{
+  "manifest_version": 3,
+  "name": "CTgoodjobs · 香港七日投递",
+  "version": "1.0.0",
+  "description": "仅操作本扩展启动的 CTgoodjobs 标签，使用本机求职工作台选岗、查重和核对回执。点击图标开始或停止。",
+  "permissions": [
+    "storage"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*"
+  ],
+  "action": {
+    "default_title": "CTgoodjobs · 点击开始或停止"
+  },
+  "background": {
+    "service_worker": "worker.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://jobs.ctgoodjobs.hk/jobs/*",
+        "https://jobs.ctgoodjobs.hk/job/*",
+        "https://www.ctgoodjobs.hk/ctjob/apply/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

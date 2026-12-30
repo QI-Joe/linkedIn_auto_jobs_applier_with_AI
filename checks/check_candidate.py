@@ -1,13 +1,16 @@
 """只使用合成 YAML、岗位和模型响应，验证求职信准备过程。"""
 from dataclasses import replace
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import yaml
 
 from src.harness.candidate import build_letter, candidate_name, load_profile
+from src.harness import application
+from src.jobsdb.text_application import DocumentCheck
 from src.harness.router import PRO, Router
 from src.harness.screen import Profile, evaluate
 from src.utils.job import Job
@@ -38,15 +41,12 @@ class CandidateTests(unittest.TestCase):
             duties=[dict(quote="@1", fact=self.fact, fit="direct")], resume="Software", reason="相关经验",
         )
         self.verdict = evaluate(self.job, self.profile, self.router)
-        self.draft = dict(
-            opening="Cache misses can make search latency unpredictable even when most requests are fast.",
-            examples=[dict(fact=self.fact, experience="I built a Python cache for search results.",
-                           connection="For your search services, I would compare the latency of hits and misses "
-                                      "before deciding which queries would benefit most from caching. "
-                                      "I would also check whether stale entries are responsible for slow reads.")],
-            closing="I would welcome a chance to discuss how you balance serving fresh results with "
-                    "keeping response times stable when traffic changes.",
-        )
+        self.draft = dict(company=self.job.company, title=self.job.title, paragraphs=[
+            "I want to make search services faster.",
+            "I built a Python cache for search results.",
+            "In another project I decoded transactions.",
+            "I am confident I can contribute and would welcome a conversation.",
+        ])
 
     def save(self) -> None:
         self.path.write_text(yaml.safe_dump(self.source), encoding="utf-8")
@@ -78,20 +78,22 @@ class CandidateTests(unittest.TestCase):
                     load_profile(self.path)
                 self.assertNotIn(text, str(error.exception))
 
-    def test_only_evidence_is_sent_and_signature_is_local(self) -> None:
-        self.router.ask.side_effect = [self.draft, {"result": "approved"}]
+    def test_four_paragraphs_one_call_and_signature_local(self) -> None:
+        self.router.ask.return_value = self.draft
         letter = self.letter()
-        self.assertIn("Backend Engineer position at Example Ltd", letter)
-        self.assertIn(self.draft["opening"], letter)
-        self.assertTrue(letter.endswith("Yours sincerely,\nTaylor Test"))
+        sections = letter.split("\n\n")
+        self.assertEqual(len(sections), 4)
+        self.assertIn("Backend Engineer position at Example Ltd", sections[0])
+        for expected, actual in zip(self.draft["paragraphs"], sections):
+            self.assertIn(expected, actual)
+        self.assertTrue(sections[3].endswith("Yours sincerely,\nTaylor Test"))
         calls = self.router.ask.call_args_list
-        self.assertEqual([c.args[0] for c in calls], ["extract", "audit", "letter", "letter_audit"])
-        for private in ("OldCompany", "SecretTitle", "Taylor", "Test", "12345678", "Private Road",
-                        "private@example.org", "SecretProject", "https://private", "confidential", "Example Ltd"):
-            self.assertNotIn(private, str([c.args[2] for c in calls]))
-        for call in calls[2:]:
-            self.assertEqual(call.kwargs["model"], PRO)
-            self.assertEqual(set(call.args[2]["facts"]), {self.fact})
+        self.assertEqual([c.args[0] for c in calls], ["extract", "audit", "letter"])
+        self.assertEqual(calls[-1].kwargs["model"], PRO)
+        self.assertIn("four natural paragraphs", calls[-1].args[1])
+        self.assertIn(self.fact, calls[-1].args[2]["facts"])
+        for private in ("OldCompany", "SecretTitle", "Taylor", "private@example.org", "SecretProject"):
+            self.assertNotIn(private, str(calls[-1].args[2]))
 
     def test_wrong_job_verdict_or_unsafe_title_blocks_writing(self) -> None:
         for other in (replace(self.job, description="Work on hotel bookings."),
@@ -104,59 +106,57 @@ class CandidateTests(unittest.TestCase):
                 build_letter(self.job, self.profile, invalid, self.router, "Test")
         self.assertEqual(self.router.ask.call_count, 2)
 
-    def test_local_checks_reject_claims_borrowed_from_other_facts_and_invented_tech(self) -> None:
-        for change in [dict(fact="unknown"), dict(experience="I used Kubernetes for search results."),
-                       dict(experience="I deployed a Python cache on AWS."),
-                       dict(experience="I cut memory usage by 12% using Python."),
-                       dict(connection="[[replace]] " + self.draft["examples"][0]["connection"])]:
-            invalid = dict(self.draft, examples=[dict(self.draft["examples"][0], **change)])
-            self.router.ask.side_effect = [invalid, invalid]
-            with self.assertRaises(ValueError):
+    def test_wrong_company_or_title_stops_without_review(self) -> None:
+        for key, wrong in (("company", "Example Ltd Group"), ("title", "Senior Backend Engineer")):
+            self.router.ask.reset_mock()
+            self.router.ask.return_value = dict(self.draft, **{key: wrong})
+            with self.assertRaisesRegex(ValueError, "公司名称|职位名称"):
                 self.letter()
-            self.assertEqual(self.router.ask.call_args.args[0], "letter")
+            self.router.ask.assert_called_once()
 
-    def test_invalid_first_audit_rechecks_same_draft(self) -> None:
-        self.router.ask.side_effect = [self.draft, {"invalid": True}, {"result": "approved"}]
-        self.assertIn(self.draft["opening"], self.letter())
-        first, second = self.router.ask.call_args_list[-2:]
-        self.assertEqual(first.args[0], "letter_audit")
-        self.assertEqual(second.args[0], "letter_audit")
-        self.assertEqual(first.args[2], second.args[2])
+    def test_short_plain_paragraphs_pass_without_style_checks(self) -> None:
+        self.router.ask.reset_mock()
+        self.router.ask.return_value = dict(self.draft, paragraphs=["Interest", "First\nexample", "Second", "Thanks"])
+        self.assertIn("First example", self.letter())
+        self.router.ask.assert_called_once()
 
-    def test_failed_audit_requires_new_review_and_never_falls_back(self) -> None:
-        self.router.ask.side_effect = [self.draft, {"result": "generic"}, self.draft, {"result": "unsupported"}]
-        with self.assertRaisesRegex(ValueError, "unsupported"):
+    def test_invalid_structure_not_retried(self) -> None:
+        self.router.ask.reset_mock()
+        self.router.ask.return_value = dict(self.draft, paragraphs=["First", "Second", "Third"])
+        with self.assertRaisesRegex(ValueError, "四段"):
             self.letter()
-        self.assertEqual(self.router.ask.call_args_list[-2].args[2]["correction"], "generic")
-        self.assertEqual(self.router.ask.call_args_list[-2].args[2]["previous_draft"], self.draft)
-        self.router.ask.side_effect = [{}, self.draft, {"result": "approved"}]
-        self.assertIn(self.draft["closing"], self.letter())
+        self.router.ask.assert_called_once()
 
-    def test_generic_letter_cannot_use_approving_model_as_a_shortcut(self) -> None:
-        unrelated = dict(self.draft, opening="Thank you for considering my application to your firm.",
-                         examples=[dict(self.draft["examples"][0], connection="I enjoy every challenge.")],
-                         closing="I would welcome a conversation about how to contribute.")
-        self.router.ask.side_effect = [unrelated, unrelated]
-        with self.assertRaisesRegex(ValueError, "job-specific"):
-            self.letter()
-        self.assertEqual(self.router.ask.call_args.args[0], "letter")
+    def test_linkedin_cache_migration_and_reuse(self) -> None:
+        from src.panel.documents import letter_pdf
+        job = replace(self.job, platform="linkedin")
+        root = self.path.parent
+        manifest = root / "supplied" / "manifest.json"
+        self.router.ask.reset_mock()
+        self.router.ask.return_value = self.draft
+        with patch.multiple(application, destination=Mock(return_value=root), SOURCE=self.path,
+                            load_profile=Mock(return_value=self.profile), resume_source=Mock(return_value=self.path),
+                            candidate_name=Mock(return_value="Taylor Test")):
+            def prepare() -> str:
+                return application.ensure_materials(job, self.profile, None, self.router, "Software")
 
-    def test_unsafe_or_malformed_review_cannot_release_a_draft(self) -> None:
-        self.router.ask.side_effect = [self.draft, {"result": "unsafe"}, self.draft,
-                                       {"result": "approved", "extra": "unexpected"}]
-        with self.assertRaisesRegex(ValueError, "复核结果无效"):
-            self.letter()
-        self.assertNotIn("previous_draft", self.router.ask.call_args_list[-2].args[2])
-
-    def test_letter_correction_receives_precise_audit_issue(self) -> None:
-        self.router.ask.side_effect = [
-            self.draft, {"result": "unsupported", "issue": "Do not assume an existing deployment."},
-            self.draft, {"result": "approved"}]
-        self.letter()
-        self.assertIn("deployment", self.router.ask.call_args_list[-2].args[2]["review_issue"])
-        self.router.ask.side_effect = [self.draft, {"result": "approved", "issue": "Unsupported."}]
-        with self.assertRaises(ValueError):
-            self.letter()
+            self.assertEqual(prepare(), "created")
+            self.assertEqual(prepare(), "reused")
+            self.router.ask.assert_called_once()
+            text = application.job_documents(job, "Software")[1]
+            letter_pdf(job, text, root / "cover.pdf")
+            record = json.loads(manifest.read_text("utf8"))
+            record.pop("letter_format")
+            manifest.write_text(json.dumps(record), encoding="utf8")
+            self.router.ask.return_value = dict(self.draft, company="Other")
+            with self.assertRaisesRegex(DocumentCheck, "公司名称"):
+                prepare()
+            self.assertEqual(json.loads(manifest.read_text("utf8")), record)
+            self.router.ask.return_value = self.draft
+            self.assertEqual(prepare(), "created")
+            self.assertEqual(len(list(root.glob("supplied-previous-*"))), 1)
+            self.assertEqual(prepare(), "reused")
+            self.assertEqual([call.args[0] for call in self.router.ask.call_args_list], ["letter"] * 3)
 
     def test_budget_failure_is_not_retried(self) -> None:
         self.router.ask.side_effect = ValueError("budget")

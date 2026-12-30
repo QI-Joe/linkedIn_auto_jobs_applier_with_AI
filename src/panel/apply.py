@@ -16,9 +16,10 @@ from selenium.webdriver.support.ui import WebDriverWait
 from src.jobsdb.draft import advance_profile, fill_confirmed, open_draft
 from src.jobsdb.jobsdb_easy_applier import JobsDBEasyApplier
 from src.jobsdb.preparation import fill_questions
-from src.jobsdb.resume_cache import selected_id
+from src.jobsdb.resume_cache import selected_id, resume_rows
 from src.jobsdb.scraper import checked_continue, step
 from src.harness.application import job_documents, ensure_materials
+from src.linkedin.profile_cards import check_cards
 from src.jobsdb.text_application import DocumentCheck, require_letter, review_matches, write_letter, summary_matches, single_visible, verify_review_editors
 from src.linkedin.questions import load_answers
 from src.linkedin.field_spec import FieldSpec
@@ -26,6 +27,7 @@ from src.linkedin.scraper import dismiss_receipt
 from src.linkedin.review import Package, ReviewTrace, review
 from src.panel import browser
 from src.panel.config import DAILY_LIMIT
+from src.panel.answer_trace import Trace, file_trace
 from src.panel.documents import resume_source
 from src.panel.profile_answers import jobsdb_answers
 from src.panel.linkedin_answers import LinkedInAnswers
@@ -41,6 +43,19 @@ from src.utils.ui_ready import action_ready
 class Review:
     reason: str
     retryable: bool = False
+
+
+def answer_logger(task: Task, platform: str, key: str) -> Trace:
+    from src.harness.router import FLASH
+    model = FLASH if task.plan.model == "harness" else task.plan.model
+    save = file_trace(task.id, platform, key, model)
+
+    def record(event: dict) -> None:
+        save(event)
+        if event.get("status") == "needs_confirmation":
+            task.note(f"{key} · 答题未解决 · {event['reason']} · log/answer-traces/{task.id}.jsonl", "warn")
+
+    return record
 
 
 def missing_questions(questions: list[dict], answers: dict) -> Review | None:
@@ -90,10 +105,17 @@ def jobsdb(driver: WebDriver, db: JobHistory, job: Job, guard: Callable[[], None
             raise DocumentCheck("准备期间本机简历内容变化")
         guard()
         identifier = bot.stage_text_resume(staged)
-        write_letter(driver, key, letter, job=job)
+        selected = resume_rows(driver, None).get(identifier)
+        if not selected or not selected[1].is_selected():
+            raise DocumentCheck("无法回读已选中的站内简历")
+        resume_label = selected[0].text.strip()
+        guard()
+        backup = write_letter(driver, key, letter, job=job)
+        if backup:
+            task.attachment(job, choice, f"已备份预填求职信并替换，全文回读一致 · previous-letters/{backup.name}")
 
         def verify_materials() -> None:
-            if selected_id(driver, staged.name) != identifier:
+            if selected_id(driver, resume_label) != identifier:
                 raise DocumentCheck("文本框填写后所选简历版本发生变化")
             require_letter(driver, key, letter)
             task.preview.capture(driver, f"{key} · 求职信全文已回读")
@@ -113,14 +135,16 @@ def jobsdb(driver: WebDriver, db: JobHistory, job: Job, guard: Callable[[], None
             from src.harness.router import FLASH, Router
             guard()
             task.note(f"{key} · 使用 OpenRouter · DeepSeek Flash 回答雇主问题")
-            result = Router(retries=1).ask("employer_answer", instruction, payload, model=FLASH, tokens=640)
+            # 纠错与重试在答题循环中计数，避免底层重复请求遗漏逐轮日志。
+            result = Router().ask("employer_answer", instruction, payload, model=FLASH, tokens=640)
             return json.dumps(result, ensure_ascii=False)
 
         def report(label: str, source: str) -> None:
             task.attachment(job, choice, f"雇主问题 · {source} · {label[:140]}")
 
         answers = jobsdb_answers(questions, ask=ask if task.plan.model == "harness" else None,
-                                 role=job.title, report=report)
+                                 role=job.title, description=job.description, report=report,
+                                 trace=answer_logger(task, "jobsdb", key))
         pending = missing_questions(questions, answers)
         if pending:
             return pending
@@ -133,10 +157,10 @@ def jobsdb(driver: WebDriver, db: JobHistory, job: Job, guard: Callable[[], None
     wait.until(lambda d: single_visible(d, '[data-testid="resume-upload"]'))
     task.preview.capture(driver, f"{key} · 审阅页")
     reread = False
-    if not review_matches(driver, "Resume.pdf", letter):
-        if not summary_matches(driver, "Resume.pdf"):
+    if not review_matches(driver, resume_label, letter):
+        if not summary_matches(driver, resume_label):
             return Review("审阅页未完整回显求职信或简历，未提交")
-        verify_review_editors(driver, key, identifier, letter, guard)
+        verify_review_editors(driver, key, identifier, letter, guard, resume_label)
         task.attachment(job, choice, "已从审阅对话框复核保存后的简历编号和求职信全文")
         reread = True
     controls = 'input[type=checkbox], [role=checkbox], [required], [aria-required=true], [role=dialog]'
@@ -151,9 +175,9 @@ def jobsdb(driver: WebDriver, db: JobHistory, job: Job, guard: Callable[[], None
     button = buttons[0]
     if not action_ready(driver, button, "Submit application"):
         return "NEEDS_REVIEW"
-    task.attachment(job, choice, "审阅页已核对 Resume.pdf 和求职信全文")
+    task.attachment(job, choice, "审阅页已核对站内简历和求职信全文")
     bot.allow_submit = True
-    return bot.submit_review(button, before_submit=guard, letter_text=letter, reread=reread)
+    return bot.submit_review(button, before_submit=guard, letter_text=letter, reread=reread, resume_label=resume_label)
 
 
 def linkedin(driver: WebDriver, db: JobHistory, job: Job, guard: Callable[[], None],
@@ -174,6 +198,18 @@ def linkedin(driver: WebDriver, db: JobHistory, job: Job, guard: Callable[[], No
             task.preview.capture(driver, f"{key} · {message}")
 
     def confirm() -> bool:
+        # 仅替代本批次的人工确认。review 仍在确认前后核验表单，提交时复查额度和去重。
+        if getattr(task.plan, "auto_confirm", False) is True:
+            guard()
+            decision = task.scores.get(key)
+            if (task.plan.platform != "linkedin" or task.plan.submit is not True
+                    or task.state != "running" or task.complete() or key in task.seen
+                    or not decision or not decision.passed or decision.resume != choice):
+                task.attachment(job, choice, "自动确认未通过 · 请核对任务状态、目标和本岗筛选结果")
+                return False
+            task.attachment(job, choice, "本批次已授权程序确认，等待提交前复核")
+            return True
+
         def refresh() -> None:
             guard()
             task.preview.capture(driver, f"{key} · 审阅页，等待确认")
@@ -183,7 +219,7 @@ def linkedin(driver: WebDriver, db: JobHistory, job: Job, guard: Callable[[], No
                         persist_resume=True)
 
     def audit(spec: FieldSpec, outcome: str) -> None:
-        # 只记录雇主题目和约束，不落盘原始答案、联系方式或模型上下文。
+        # 表单结构与技术答题轮次分别记录，个人资料、模型上下文均不写入答题日志。
         if task.audit_path:
             record = dict(job_id=key, outcome=outcome, **spec.payload())
             try:
@@ -193,14 +229,10 @@ def linkedin(driver: WebDriver, db: JobHistory, job: Job, guard: Callable[[], No
                 task.note(f"{key} · 未能写入题目记录", "warn")
 
     def make_letter() -> str:
-        # 只有明确的求职信文本框才需要调用双轮复核和写信模型。
-        from src.panel.models import Screen
+        from src.harness.candidate import load_profile
+        from src.harness.router import Router
         guard()
-        screen = Screen("harness")
-        decision = screen.evaluate(job)
-        if not decision.passed or not decision.verdict:
-            raise DocumentCheck("LinkedIn 求职信缺少可核实的岗位推荐")
-        ensure_materials(job, screen.profile, decision.verdict, screen.router, choice)
+        ensure_materials(job, load_profile(), None, Router(), choice)
         source, text = job_documents(job, choice)
         if source != resume or digest(source) != package.checksum:
             raise DocumentCheck("求职信生成期间简历已变化")
@@ -216,7 +248,9 @@ def linkedin(driver: WebDriver, db: JobHistory, job: Job, guard: Callable[[], No
 
     trace.cover_pdf = make_pdf
     resolver = LinkedInAnswers(job.title, task.plan.model, lambda msg: task.note(f"{key} · {msg}"), audit=audit,
-                               letter=make_letter, location=job.location or "")
+                               letter=make_letter, location=job.location or "", description=job.description,
+                               trace=answer_logger(task, "linkedin", key))
+    trace.check_profile = lambda section, text: check_cards(section, text, resolver.profile)
     # 找不到上传入口时还未占用上传记录，重试可以完成首次保存。已尝试过则只读缓存。
     record = UploadRecord("linkedin", resume, db.path.parent / "resume_versions")
     result = review(driver, db, package, True, DAILY_LIMIT, cache_only=record.path.exists(), answers=answers,
@@ -244,6 +278,8 @@ def send(driver: WebDriver, db: JobHistory, job: Job, guard: Callable[[], None],
     # 已入库的成功回执优先于清理错误。停止信号在下一个岗位前继续生效。
     try:
         if job.platform == "linkedin" and result == "SUCCESS":
+            if getattr(task.plan, "auto_confirm", False) is True:
+                task.preview.archive(driver, task.id, job.get_platform_data("job_id"), "receipt")
             task.preview.capture(driver, "LinkedIn · 已收到成功回执")
             task.attachment(job, choice, dismiss_receipt(driver))
         if driver.current_window_handle != home:

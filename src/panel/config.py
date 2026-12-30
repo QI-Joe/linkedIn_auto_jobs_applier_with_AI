@@ -23,6 +23,7 @@ class Plan:
     submit: bool
     headless: bool
     draft: bool = False
+    auto_confirm: bool = False
 
     @classmethod
     def parse(cls, data: dict) -> "Plan":
@@ -41,6 +42,10 @@ class Plan:
             raise ValueError("JobsDB 完整申请需要双轮复核和自动生成材料，请刷新工作台后选择完整申请")
         if site == "linkedin" and model == "harness" and submit:
             raise ValueError("LinkedIn 双轮复核仅支持筛选和生成草稿")
+        # 老面板没有该字段，仍然逐份等待确认。只接受本批次明确的布尔值。
+        auto_confirm = data.get("auto_confirm", False)
+        if type(auto_confirm) is not bool or (auto_confirm and (site != "linkedin" or not submit)):
+            raise ValueError("仅 LinkedIn 真实投递可以启用自动确认")
         # 不自动打开外部窗口；需要处理登录或验证时由用户显式选有头。
         headless = data.get("headless", True)
         if type(headless) is not bool:
@@ -55,4 +60,4 @@ class Plan:
                 raise ValueError("每个关键词需要 1 到 160 个可见字符")
             if word.strip() not in queue:
                 queue.append(word.strip())
-        return cls(site, tuple(queue), hours, target, model, submit, headless, draft)
+        return cls(site, tuple(queue), hours, target, model, submit, headless, draft, auto_confirm)

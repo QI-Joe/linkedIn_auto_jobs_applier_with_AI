@@ -16,6 +16,27 @@ from src.panel.runner import Engine
 from src.panel.server import Server
 
 
+class PublicFixtures(Browser):
+    """按当前站点回放列表和详情，不向浏览器提供任何投递操作。"""
+    def execute_script(self, script: str) -> bool | str | dict:
+        page = super().execute_script(script)
+        if script != SCRIPT or not isinstance(page, dict):
+            return page
+        doc = page["documents"][0]
+        if "jobs.ctgoodjobs.hk" not in self.current_url:
+            # Indeed 样本分页参数要和面板实际输入的关键词保持一致。
+            doc["html"] = doc["html"].replace("q=AI+engineer", "q=AI+Engineer")
+        elif "/job/" in self.current_url:
+            doc["html"] = """<h1>AI Engineer</h1><div class="company-name">Example</div>
+            <div class="job-description">Build LLM agents in Python.</div>
+            <a href="https://www.ctgoodjobs.hk/ctjob/apply/jobApply.asp?m_jobid=12345678">Apply Now</a>"""
+        else:
+            doc["html"] = """<div id="job-list-pv"><div class="job-card">
+            <a class="jc-position" href="/job/12345678/ai">AI Engineer</a></div></div>
+            <button>Experience</button><a aria-label="Go to next page" href="?page=2"></a>"""
+        return page
+
+
 def main() -> None:
     options = webdriver.ChromeOptions()
     for flag in ("--headless=new", "--window-size=1360,960", "--disable-background-networking", "--disable-sync",
@@ -43,7 +64,7 @@ def main() -> None:
             wait = WebDriverWait(driver, 8)
             driver.find_element("css selector", "a.browse").click()
             wait.until(lambda d: len(d.find_elements("css selector", "#queue button")) == 3)
-            with patch("src.panel.browser.open_browser",return_value=Browser()), patch(
+            with patch("src.panel.browser.open_browser",return_value=PublicFixtures()), patch(
                     "src.frontend.capture.recommendation",return_value=dict(version="Agent",cached=True,reason="test")):
                 driver.find_element("css selector", "#queue button").click()
                 wait.until(lambda d: len(d.find_elements("css selector", "#results article")) == 2)
@@ -58,6 +79,16 @@ def main() -> None:
                 wait.until(lambda d: "已关闭" in d.find_element("id","status").text)
                 driver.find_element("css selector", "[data-site=ctgoodjobs]").click()
                 wait.until(lambda d: "ai-engineer-jobs" in d.find_element("id","queue").text)
+                driver.find_element("css selector", "#queue button").click()
+                wait.until(lambda d: "12345678" in d.find_element("id", "results").text)
+                driver.find_element("css selector", "#results button").click()
+                wait.until(lambda d: "命中缓存" in d.find_element("id", "results").text)
+                assert "apply" in driver.find_element("id", "items").text
+                driver.find_element("id", "list").click()
+                wait.until(lambda d: d.find_element("id", "next").is_enabled())
+                driver.find_element("id", "next").click()
+                wait.until(lambda d: d.find_element("id","read").is_enabled() and not d.find_element("id","next").is_enabled())
+                assert "新增 0" in driver.find_element("id", "status").text
                 driver.set_window_size(390, 800)
                 assert driver.execute_script("return document.documentElement.scrollWidth <= innerWidth")
                 assert server.engine.task is None

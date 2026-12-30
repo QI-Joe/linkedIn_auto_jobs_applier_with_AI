@@ -3,11 +3,43 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from src.linkedin.questions import Question
+from src.linkedin.profile_cards import check_cards
 from src.linkedin.review import ready_forward
 from src.linkedin.scraper import changed_step
 
 
 class TransitionTests(TestCase):
+    def test_profile_steps_have_distinct_keys_without_input_fields(self) -> None:
+        from src.linkedin.scraper import step_key
+        box = Mock()
+        box.get_attribute.return_value = None
+        button = Mock(text="Add work experience")
+        box.find_elements.side_effect = lambda by, value: [button] if value == "button" else []
+        box.text = "Work experience\nYour title\nEngineer\nAdd work experience"
+        previous = step_key(box, "Next")
+        with patch("src.linkedin.scraper.dialog_step", return_value=(box, "Next", Mock())):
+            self.assertFalse(changed_step(Mock(), previous))
+            button.text = "Add education"
+            box.text = "Education\nSchool\nExample University\nAdd education"
+            self.assertTrue(changed_step(Mock(), previous))
+            button.text = "Next"
+            self.assertFalse(changed_step(Mock(), previous))
+
+    def test_only_verified_saved_history_continues(self) -> None:
+        profile = {"experience_details": [dict(position="Engineer", company="Example", employment_period="08/2025 - Now")],
+                   "education_details": [dict(institution="Example University", education_level="Master of Science",
+                                              start_date="09/2024", year_of_completion=2025, month_of_completion=11)]}
+        work = "Your title\nEngineer\nCompany\nExample\nDates of employment\n8\n/\n2025\n - \nPresent\nCity\nN/A"
+        school = "School\nExample University\nDegree\nMaster of Science\nDates attended\n9 / 2024 - 11 / 2025"
+        self.assertEqual(check_cards("Work experience", work, profile), "")
+        self.assertEqual(check_cards("Work experience", work.replace("8\n/\n2025\n - \nPresent", "8 / 2025 - Present"), profile), "")
+        self.assertEqual(check_cards("Education", school, profile), "")
+        for bad in (work.replace("8", "12"), work.replace("Engineer", "Manager"), work + "\n" + work, ""):
+            self.assertTrue(check_cards("Work experience", bad, profile))
+        for bad in (school.replace("11 /", "7 /"), school.replace("11 / 2025", "Present"),
+                    school.replace("Master of Science", "Master of Arts")):
+            self.assertTrue(check_cards("Education", bad, profile))
+
     def test_legal_but_changed_answers_are_rejected(self) -> None:
         for kind, planned, actual in [
             ("radio", "Yes", "No"), ("text", "abc", "def"), ("select", "UK", "HK"),

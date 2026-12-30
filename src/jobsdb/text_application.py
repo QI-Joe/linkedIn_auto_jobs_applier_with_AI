@@ -15,7 +15,7 @@ from selenium.webdriver.remote.webelement import WebElement
 from selenium.webdriver.support.ui import WebDriverWait
 
 from src.harness.prepare import job_identity
-from src.harness.screen import Profile, Verdict, decide, excerpts
+from src.harness.screen import Assessment, Profile, Verdict, confirmed_target, decide, excerpts
 from src.harness.workflow import destination
 from src.jobsdb.scraper import step
 from src.jobsdb.resume_cache import selected_id
@@ -43,9 +43,9 @@ def require_recommendation(job: Job, profile: Profile, verdict: Verdict) -> None
         raise DocumentCheck("未确认 JobsDB 站内申请资格或已有申请记录")
     audit = verdict.assessment
     if (not verdict.model_called or not audit or verdict.action not in ("strong", "stretch")
-            or not verdict.evidence or audit.eligibility != "clear" or audit.barrier is not None
-            or audit.preference != "wanted" or audit.resume == "Chinese"
-            or "粤语要求需另核对" in verdict.reason):
+            or not (verdict.evidence or confirmed_target(audit))
+            or audit.eligibility != "clear" or audit.barrier is not None
+            or audit.preference != "wanted" or audit.resume == "Chinese"):
         raise DocumentCheck("当前岗位缺少双轮推荐证据或资格仍待核对")
     expected = decide(audit)
     if expected.action != verdict.action or expected.evidence != verdict.evidence:
@@ -90,11 +90,20 @@ def job_documents(job: Job) -> tuple[Path, str]:
     audit = screen.get("audit")
     evidence = screen.get("evidence")
     if (screen.get("action") not in ("strong", "stretch") or not isinstance(evidence, list)
-            or not evidence or not isinstance(audit, dict) or audit.get("eligibility") != "clear"
+            or not isinstance(audit, dict) or audit.get("eligibility") != "clear"
             or audit.get("barrier") is not None or audit.get("preference") != "wanted"
-            or audit.get("resume") == "Chinese"
-            or "粤语要求需另核对" in str(screen.get("reason"))):
+            or audit.get("resume") == "Chinese"):
         raise DocumentCheck("岗位缺少推荐证据或仍待核对")
+    if not evidence:
+        # 允许明确引用技术职责的跨领域申请，旧记录中单纯缺失证据仍不能通过。
+        try:
+            assessment = Assessment.model_validate(audit)
+        except ValueError:
+            raise DocumentCheck("缺少可核实的技术职责") from None
+        if (screen["action"] != "stretch" or not confirmed_target(assessment)
+                or assessment.technical_duty not in excerpts(job.description).values()
+                or any(d.fit != "gap" or d.fact is not None for d in assessment.duties)):
+            raise DocumentCheck("跨领域申请的技术职责与记录不符")
     if info.get("screen_sha256") != digest(folder / "screen.json"):
         raise DocumentCheck("筛选记录已变化，请重新核对材料")
     # 命令行单独复核可能产生更新的结论，不使用旧稿覆盖新风险。
@@ -159,27 +168,35 @@ def require_letter(driver: WebDriver, key: str, text: str) -> None:
         raise DocumentCheck("求职信文本框未通过网页校验")
 
 
-def generated_letter(job: Job, text: str) -> bool:
-    """同名职位很常见。只允许替换能逐字匹配本地生成记录的旧信。"""
-    root = destination(job).parent
-    checksum = sha256(text.encode("utf8")).hexdigest()
-    for manifest in root.glob("*/supplied*/manifest.json"):
-        if not manifest.parent.parent.name.isdecimal() or manifest.is_symlink():
-            continue
+def backup_letter(job: Job, previous: str) -> Path:
+    """按原文摘要保留预填内容，包括站内草稿和手动修改过的版本。"""
+    content = previous.encode("utf8")
+    folder = destination(job) / "previous-letters"
+    backup = folder / (sha256(content).hexdigest() + ".txt")
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        if folder.is_symlink() or backup.is_symlink():
+            raise DocumentCheck("求职信备份路径异常，未覆盖")
         try:
-            data = json.loads(manifest.read_bytes())
-        except (OSError, ValueError):
-            continue
-        if isinstance(data, dict) and data.get("letter") == checksum:
-            previous = manifest.with_name("Cover-Letter.txt")
-            if previous.is_file() and not previous.is_symlink() and digest(previous) == checksum:
-                return True
-    return False
+            with backup.open("xb") as stream:
+                stream.write(content)
+        except FileExistsError:
+            # 同一份预填信可重复出现，只有现存副本逐字相同时才能复用。
+            pass
+        if backup.read_bytes() != content:
+            raise DocumentCheck("求职信备份与原文不一致，未覆盖")
+    except OSError as exc:
+        raise DocumentCheck("无法保存或读取原求职信备份，未覆盖") from exc
+    return backup
 
 
-def write_letter(driver: WebDriver, key: str, text: str, *, job: Job | None = None) -> None:
+def write_letter(driver: WebDriver, key: str, text: str, *, job: Job | None = None) -> Path | None:
     if step(driver, key) != "" or not text.strip() or "\r" in text:
         raise DocumentCheck("不是当前职位的材料页或求职信格式不符")
+    if job is not None:
+        require_identity(job)
+        if job.get_platform_data("job_id") != key:
+            raise DocumentCheck("求职信与当前职位编号不符，未填写")
     write_mode = write_radio(driver)
     if write_mode and not write_mode.is_selected():
         labels = driver.find_elements(By.CSS_SELECTOR, 'label[for]')
@@ -202,33 +219,29 @@ def write_letter(driver: WebDriver, key: str, text: str, *, job: Job | None = No
         box = WebDriverWait(driver, 5, ignored_exceptions=(StaleElementReferenceException,)).until(letter_box)
     if step(driver, key) != "" or not box.is_enabled() or box.get_attribute("readonly"):
         raise DocumentCheck("求职信文本框不可写")
-    previous = box.get_property("value")
-    if previous and previous != text:
-        # JobsDB 自动带入上次申请的旧信。只替换明确指向另一职位的信，并保留原始副本。
-        old = re.match(r"Dear Hiring (?:Team|Manager),\s+I am applying for the (?:role )?([^\n]+)", previous)
-        if (not job or not old or job.get_platform_data("job_id") != key
-                or ((job.title.casefold() in previous.casefold() or job.company.casefold() in previous.casefold())
-                    and not generated_letter(job, previous))
-                or box.get_attribute("data-testid") != "coverLetterTextInput"):
-            raise DocumentCheck("文本框已有不同内容，保留原文并停止")
-        folder = destination(job) / "previous-letters"
-        folder.mkdir(parents=True, exist_ok=True)
-        backup = folder / (sha256(previous.encode()).hexdigest() + ".txt")
-        if not backup.exists():
-            backup.write_bytes(previous.encode())
-        if backup.read_bytes() != previous.encode() or box.get_property("value") != previous:
-            raise DocumentCheck("旧信备份或页面内容发生变化，未覆盖")
     limit = box.get_property("maxLength")
     # 浏览器按 UTF-16 单元计长度，不能按字节或单词截断。
     if isinstance(limit, int) and limit >= 0 and len(text.encode("utf-16-le")) // 2 > limit:
         raise DocumentCheck("求职信超过文本框长度限制，未截断")
+    previous = box.get_property("value")
+    if not isinstance(previous, str):
+        raise DocumentCheck("无法读取原求职信，未填写")
+    backup = None
     if previous != text:
+        # 目标稿已由工作台按职位和摘要核验。旧稿的开头、公司名或语言不影响替换。
+        if previous:
+            if job is None:
+                raise DocumentCheck("缺少原求职信的备份岗位，未覆盖")
+            backup = backup_letter(job, previous)
+        if step(driver, key) != "" or letter_box(driver) != box or box.get_property("value") != previous:
+            raise DocumentCheck("填写前页面或原求职信发生变化，未覆盖")
         if previous:
             box.send_keys(Keys.CONTROL, "a", Keys.NULL, text)
         else:
             box.send_keys(text)
         driver.execute_script("arguments[0].blur()", box)
     require_letter(driver, key, text)
+    return backup
 
 
 def review_matches(driver: WebDriver, resume: str, text: str) -> bool:
@@ -253,12 +266,12 @@ def summary_matches(driver: WebDriver, resume: str) -> bool:
                 and notice.text.strip() == "You wrote a cover letter for this application")
 
 def verify_review_editors(driver: WebDriver, key: str, identifier: str, text: str,
-                          guard: Callable[[], None]) -> None:
+                          guard: Callable[[], None], resume_label: str = "Resume.pdf") -> None:
     """审阅摘要不包含正文。逐一打开编辑对话框，只读核对，取消退出。"""
     wait = WebDriverWait(driver, 12, ignored_exceptions=(StaleElementReferenceException,))
     for kind in ("cover-letter", "resume"):
         guard()
-        if step(driver, key) != "/review" or not summary_matches(driver, "Resume.pdf"):
+        if step(driver, key) != "/review" or not summary_matches(driver, resume_label):
             raise DocumentCheck("核对前审阅页或附件摘要已变化")
         edit = single_visible(driver, f'button[data-testid="edit-{kind}"]')
         if not edit or edit.get_attribute("type") != "button" or not edit.is_enabled():
@@ -277,7 +290,7 @@ def verify_review_editors(driver: WebDriver, key: str, identifier: str, text: st
             if mode and not mode.is_selected():
                 raise DocumentCheck("保存后的求职信模式已变化")
         else:
-            choice = wait.until(lambda _: selected_id(container, "Resume.pdf"))
+            choice = wait.until(lambda _: selected_id(container, resume_label))
             if choice != identifier:
                 raise DocumentCheck("审阅页实际简历编号与原件不一致")
         guard()
@@ -286,5 +299,5 @@ def verify_review_editors(driver: WebDriver, key: str, identifier: str, text: st
         before_action()
         cancel.click()
         wait.until(lambda d: not single_visible(d, 'button[data-testid="cancel-document"]'))
-    if step(driver, key) != "/review" or not summary_matches(driver, "Resume.pdf"):
+    if step(driver, key) != "/review" or not summary_matches(driver, resume_label):
         raise DocumentCheck("材料核验后审阅页已变化")

@@ -16,7 +16,8 @@ function readPlan() {
   const draft=jobsdb ? submit || $("jobsdbDraft").checked : $("draft").checked;
   return {platform:site, keywords:$("keywords").value.split("\n").map(w=>w.trim()).filter(Boolean),
           hours:Number($("hours").value), model:jobsdb && draft ? "harness" : $("model").value,
-          target:Number($("target").value), headless:$("mode").value==="headless", submit, draft};
+          target:Number($("target").value), headless:$("mode").value==="headless", submit, draft,
+          auto_confirm:site==="linkedin" && submit && $("autoConfirm").checked};
 }
 function loadPlan(platform, plan) {
   site = platform;
@@ -27,6 +28,7 @@ function loadPlan(platform, plan) {
   for(const key of ["hours","model","target"]) $(key).value=plan[key];
   $("mode").value=plan.headless?"headless":"headed";
   $("submit").checked = !!plan.submit;
+  $("autoConfirm").checked = plan.auto_confirm===true;
   $("draft").checked = !!plan.draft;
   $("jobsdbModes").hidden=site!=="jobsdb";
   if(site==="jobsdb") $(plan.submit ? "jobsdbFull" : plan.draft ? "jobsdbDraft" : "jobsdbScreen").checked=true;
@@ -54,6 +56,10 @@ function caption(){
     if(multi) $("submit").checked=false;
   }
   $("draftInfo").hidden=jobsdb || !$("draft").checked;
+  const allowAuto=site==="linkedin" && $("submit").checked && !multi;
+  $("autoConfirmBox").hidden=!allowAuto;
+  $("autoConfirm").disabled=!allowAuto;
+  if(!allowAuto) $("autoConfirm").checked=false;
   $("submitHint").textContent=multi ? "双轮复核不提交" : "逐岗选原版 PDF，求职信文本框用 OpenRouter 定制";
   if(config?.thresholds){
     const limits=config.thresholds;
@@ -66,6 +72,7 @@ function caption(){
     : " 请先确认 JobsDB 允许本次自动检索。";
   $("start").textContent = $("submit").checked ? (jobsdb ? "完整申请 · 真实投递" : "启动真实投递")
     : $("draft").checked ? "开始筛选并生成草稿" : "开始筛选";
+  if($("autoConfirm").checked) $("start").textContent="启动自动提交";
   if(!last.state || last.state==="idle"){
     $("goal").textContent = "/ "+$("target").value;
     $("unit").textContent = $("submit").checked ? "已提交" : generate ? "材料就绪" : "已匹配";
@@ -107,7 +114,7 @@ function render(s) {
     return;
   }
   if(plan) {
-    $("title").textContent=names[plan.platform]+(plan.submit?" · 真实投递":plan.draft?" · 筛选与草稿":" · 仅筛选");
+    $("title").textContent=names[plan.platform]+(plan.auto_confirm?" · 自动提交":plan.submit?" · 真实投递":plan.draft?" · 筛选与草稿":" · 仅筛选");
     $("current").textContent = s.keyword || "准备中";
     $("summary").textContent = duration(plan.hours)+" · "+(plan.headless?"无头":"有头")+" · "+config.models[plan.model];
     $("scores").hidden = s.scored === undefined;
@@ -255,13 +262,14 @@ function ask(title,text,fn,accept="确认"){
 $("accept").onclick=()=>{$("confirm").close();promptAction();};
 $("cancel").onclick=()=>$("confirm").close();
 $("submit").onchange=caption;
+$("autoConfirm").onchange=caption;
 $("draft").onchange=caption;
 $("jobsdbModes").onchange=caption;
 $("model").onchange=caption;
 $("target").oninput=caption;
 for(const tab of document.querySelectorAll("[data-site]")) tab.onclick=()=>{
   // 平台切换只记住搜索偏好，不跨任务恢复真实投递授权。
-  drafts[site]={...readPlan(), submit:false, draft:false};
+  drafts[site]={...readPlan(), submit:false, draft:false, auto_confirm:false};
   loadPlan(tab.dataset.site,drafts[tab.dataset.site]);
 };
 $("form").onsubmit=e=>{
@@ -278,7 +286,10 @@ $("form").onsubmit=e=>{
         "\n\n请确认已获 JobsDB 平台授权，允许本次自动检索与真实投递。",start,"已获授权，确认投递");
     return;
   }
-  ask("确认启动真实投递？",scope+"\n\n先复核近七天的提交前技术故障岗位，再搜索新职位。首次使用的简历版本可能上传为 Resume.pdf。每份申请在审阅页等待你确认。关闭网页后任务仍在后台运行。",start);
+  const review=plan.auto_confirm ? "核验通过后，程序将直接向雇主提交本轮申请，不逐份询问。" : "每份申请在审阅页等待你确认。";
+  ask(plan.auto_confirm?"确认启动 LinkedIn 自动提交？":"确认启动真实投递？",scope+
+      "\n\n先复核时间范围内的技术故障岗位，再搜索新职位。首次使用的简历版本可能上传为 Resume.pdf。"+
+      review+"关闭网页后任务仍在后台运行。",start);
 };
 $("stop").onclick=()=>sync("stop",{id:last.id});
 $("resume").onclick=()=>sync("resume",{id:last.id});

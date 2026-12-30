@@ -50,6 +50,7 @@ class ProfileTests(TestCase):
                                        ["Mandarin", "Japanese", "Cantonese"], "checkbox"), ["Mandarin"])
         self.assertIsNone(self.resolver("What is your level of proficiency in Japanese?",
                                         ["None", "Professional"], "select"))
+        self.resolver.ask = Mock(return_value='{"scope":"close","answer":"3"}')
         self.assertEqual(self.resolver("How many years of work experience do you have with Software Engineering?",
                                        [], "text"), "3")
         self.resolver.client.invoke.assert_not_called()
@@ -66,7 +67,9 @@ class ProfileTests(TestCase):
         for topic, answer in [("Python (Programming Language)", "5"), ("Python", "5"),
                               ("Agent Development", "4"), ("Agent Development in finance", None),
                               ("Python and SQL", None)]:
+            self.resolver.ask = Mock(return_value=json.dumps(dict(scope="specific", answer=answer)))
             self.assertEqual(self.resolver(ask.format(topic), [], "text"), answer)
+            self.assertEqual(self.resolver.ask.call_count, 2)
         level = "What is your level of proficiency in English?"
         self.assertEqual(self.resolver(level, ["Conversational", "Professional"], "select"), "Professional")
         self.assertIsNone(self.resolver(level, ["Conversational", "Native or bilingual"], "select"))
@@ -100,13 +103,14 @@ class ProfileTests(TestCase):
             {"a": "Built a service."}, {"b": "My salary is 999"}, {"c": "Call 1111111"}]}]}
         with patch("src.panel.linkedin_answers.read_mapping", return_value=raw):
             self.assertEqual(facts(), ["Built a service."])
+            self.resolver.profile = raw
             self.resolver.client.invoke.side_effect = RuntimeError("private payload")
             self.assertIsNone(self.resolver("Describe a software project", [], "text"))
             self.assertNotIn("private payload", str(self.resolver.report.call_args_list))
         self.resolver.preferences = {"employed": True, "currency": "HKD", "current_monthly_salary": 999}
         self.assertEqual(self.resolver("Are you currently employed?", ["Yes", "No"], "radio"), "Yes")
         self.assertEqual(self.resolver("Current monthly salary?", [], "text"), "999")
-        self.resolver.client.invoke.assert_called_once()
+        self.assertEqual(self.resolver.client.invoke.call_count, 3)
 
     def test_job_cache_confirmation_freshness(self) -> None:
         from src.linkedin.questions import load_answers

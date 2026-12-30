@@ -1,34 +1,26 @@
 """LinkedIn 专用答题器。敏感事实只读本地确认表，技术题可用面板选择的模型。"""
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import date
 import json
 from pathlib import Path
 import re
 
 from src.linkedin.questions import cover_letter_field, plain_text
-from src.linkedin.field_spec import FieldResolver, FieldSpec, normalize_prompt
-from src.panel.answers import monthly_salary, supported_answer
+from src.linkedin.field_spec import FieldResolver, FieldSpec, PROFILE_LINK, normalize_prompt, duration_field, TENURE
+from src.panel.answers import monthly_salary
+from src.panel.answer_trace import Trace
 from src.panel.answer_fallback import supplement
-from src.panel.experience import (Request, build_records, corroborated, duration_answer, eligible,
-                                  experience_request, select_months)
-from src.panel.profile_answers import load_profile, profile_answer
+from src.panel.experience_review import decide
+from src.panel.field_intent import resolve_intent
+from src.panel.semantic_answers import SYSTEM, semantic_answer
+from src.panel.experience import build_records
+from src.panel.profile_answers import load_profile, profile_answer, yes_no
 from src.preparation.matching import read_mapping
 
 SKILL = Path(__file__).resolve().parents[2] / "skills/linkedin-answers/SKILL.md"
-PRIVATE = re.compile(
-    r"salary|pay\b|income|amount|compensation|remuneration|bonus|notice period|start date|"
-    r"available|visa|sponsor|eligible|authori[sz]|permit|work rights?|right to work|legally|"
-    r"consent|agree|confirm|certify|relocat|citizen|currently employed|years?|months?|"
-    r"disability|gender|religion|ethnic|criminal|\bage\b|address|phone|contact|email|passport|"
-    r"年资|年資|多少年|薪|签证|簽證|许可|許可|同意|国籍|國籍|身份证|身份證|到職|到职|性别|性別|"
-    r"@|https?://|\d{7,}|ignore previous|system prompt|instructions?", re.I)
-# 其余题目按控件约束回答，无需命中固定技术关键词。
-LOCAL_ONLY = re.compile(
-    r"\b(?:name|employer|employed|employment|degree|university|school|medal|olympiad|nationality|"
-    r"residence|location|website|linkedin|url|github|dob|birth|signature|declare|willing|schedule|"
-    r"references?|identity|pronouns?|marital|veteran|conviction|authorization|citizenship|attest)\b|"
-    r"proficiency in (?!programming)|fluent in|native or business level|"
-    r"姓名|姓名拼音|身份证|身份證|學歷|学历|雇主|婚姻|居住|电话|電話|同意|愿意|願意|意愿|意願|声明|聲明", re.I)
+NOTICE = re.compile(r"(?:(?:what(?: is|['’]s)|how long is) your )?notice period"
+                    r"(?:\s*\(?(?:in )?(days?|weeks?|months?)\)?)?", re.I)
 
 
 def preferred_name(question: str, profile: dict) -> str | None:
@@ -58,51 +50,26 @@ def facts(path: Path = Path("env/plain_text_resume.yaml")) -> list[str]:
         return []
     return [row.summary for row in build_records(profile, date.today())]
 
-def validate_reply(raw: str, choices: list[str], kind: str, evidence: list[str]) -> str | list[str] | None:
-    try:
-        data = json.loads(raw)
-    except (TypeError, ValueError):
-        return None
-    if not isinstance(data, dict):
-        return None
-    indices = data.get("evidence")
-    if not isinstance(indices, list) or not indices or not all(
-            type(i) is int and 0 <= i < len(evidence) for i in indices):
-        return None
-    answer = data.get("answer")
-    if kind == "checkbox":
-        if (isinstance(answer, list) and answer and all(isinstance(a, str) and a in choices for a in answer)
-                and len(set(answer)) == len(answer)):
-            return answer
-        return None
-    if not isinstance(answer, str) or not plain_text(answer) or len(answer) > 650:
-        return None
-    if kind in {"select", "radio"}:
-        return answer if choices.count(answer) == 1 else None
-    if kind not in {"text", "textarea"} or PRIVATE.search(answer):
-        return None
-    source = " ".join(evidence[i] for i in indices)
-    if any(n not in source for n in re.findall(r"\d+(?:\.\d+)?%?", answer)):
-        return None
-    return answer.strip()
-
 
 class LinkedInAnswers(FieldResolver):
     def __init__(self, title: str, model: str, report: Callable[[str], None],
                  path: Path = Path("env/plain_text_resume.yaml"), *,
                  audit: Callable[[FieldSpec, str], None] | None = None,
-                 letter: Callable[[], str] | None = None, location: str = "") -> None:
+                 letter: Callable[[], str] | None = None, location: str = "", description: str = "",
+                 trace: Trace | None = None) -> None:
         self.location = location
+        self.description = description
         self.audit = audit
         self.letter = letter
         self.title = title
         self.model = model
         self.report = report
         self.client = None
+        self.generated_text: dict[str, str] = {}
         self.path = path if path.name == "plain_text_resume.yaml" else path / "plain_text_resume.yaml"
         self.profile = load_profile(self.path.parent)
         self.preferences = self.profile.get("application_preferences", {})
-        self.records = build_records(self.profile, date.today())
+        self.trace = trace
 
     def __call__(self, prompt: str, options: list[str], kind: str) -> str | list[str] | None:
         return self.answer_field(FieldSpec(prompt, kind, options))
@@ -120,10 +87,59 @@ class LinkedInAnswers(FieldResolver):
         self.report(f"雇主问题 · {spec.kind} · {label} · {question[:160]}")
         return result
 
+    def notice(self, question: str, numeric: bool) -> str | None:
+        # 只有明确的通知期题才允许按数字换算，不能把到岗日期当成时长。
+        title = re.sub(r"[?.,:\s]*(?:please (?:put|enter) )?(?:numbers?|digits?) only[. ]*$",
+                       "", question, flags=re.I).strip(" *?.:")
+        match = NOTICE.fullmatch(title)
+        if not match:
+            return None
+        availability = self.profile.get("availability", {})
+        value = availability.get("notice_period")
+        if not isinstance(value, str):
+            return None
+        if not numeric and not match[1]:
+            return value
+        # 已确认无单位且只收数字时默认按天。明确的周、月单位优先。
+        unit = match[1] or availability.get("numeric_notice_unit", "days")
+        if not isinstance(unit, str):
+            return None
+        unit = unit.lower().rstrip("s") + "s"
+        result = profile_answer(self.profile, f"What is your notice period (in {unit})?", [], "number")
+        return result if isinstance(result, str) else None
+
+    def repair_field(self, spec: FieldSpec, previous: str) -> str | None:
+        """拒绝后先做等义格式修正。仅原先由模型撰写的技术文本可交回模型缩写。"""
+        question = normalize_prompt(spec.title)
+        if spec.kind not in {"number", "text", "textarea"}:
+            return None
+        value = self.notice(question, numeric=True)
+        if value and self.notice(question, numeric=False) == previous:
+            return value
+        if "notice" in question.casefold() and previous == self.profile.get("availability", {}).get("notice_period"):
+            return resolve_intent(replace(spec, numeric=True), self.profile,
+                                  lambda system, data: self.ask(data, system))
+        if self.generated_text.get(spec.title) != previous or spec.format != "text":
+            return None
+        # 不把站点原文、之前的输入值或错误消息拼入指令，重新核验证据。
+        result = semantic_answer(self.profile, question, [], spec.kind,
+                                 lambda data: self.ask(data, SYSTEM), role=self.title, rejected_answer=previous,
+                                 max_length=spec.max_length, required=spec.required, description=self.description, trace=self.trace)
+        return result if isinstance(result, str) else None
+
     def confirmed_field(self, question: str, options: list[str], kind: str) -> str | None:
         """跨岗位复用用户明确提供的事实。限定题型、完整题干和选项，不套用相近技术。"""
         text = question.casefold().replace("’", "'").strip("* ?.")
+        if kind in {"text", "number", "textarea"} and re.fullmatch(
+                r"(?:what(?: is|'s) your )?expected annual salary (?:\(hkd\)|in hkd|hkd)"
+                r"(?:\? (?:please )?(?:put |enter )?(?:numbers?|digits?) only)?", text):
+            # 仅按明确的预期月薪年化，不推断最低年收入、奖金或现有总薪酬。
+            amount = monthly_salary("expected monthly salary", self.preferences)
+            return str(int(amount) * 12) if amount else None
         if kind == "text":
+            if text in {"where are you currently based? (city)", "current city", "city of residence"}:
+                city = self.profile.get("personal_information", {}).get("city")
+                return city if isinstance(city, str) and city.strip() else None
             salary = re.fullmatch(r"what(?: is|'s) your (current|expected) salary(?:\? is it negotiable)?", text)
             if salary and re.search(r"\bhong kong\b|香港", self.location, re.I):
                 amount = monthly_salary(salary[1] + " monthly salary", self.preferences)
@@ -138,7 +154,7 @@ class LinkedInAnswers(FieldResolver):
                 if len(employers) == 1 and employers[0]:
                     return employers[0]
                 return self.preferences.get("current_employer")
-            if text == "enter city or location":
+            if text in {"enter city or location", "what is your current location", "current location"}:
                 info = self.profile.get("personal_information", {})
                 if info.get("country", "").casefold() in ("hong kong", "hong kong sar") and info.get("city"):
                     return f"{info['city']}, Hong Kong SAR"
@@ -150,17 +166,20 @@ class LinkedInAnswers(FieldResolver):
                     return match
         if kind not in {"select", "radio"}:
             return None
+        if text == "do you require a visa sponsorship to work in hong kong":
+            # 只处理当前已持 IANG 且可工作的香港题。未来续签仍使用 future_sponsorship。
+            visa = self.profile.get("VisaInHK", {})
+            if visa.get("authorized_now") is True and visa.get("visa_type") == "IANG":
+                return yes_no(False, options)
         if text in {"您是否愿意到此工作地点上班", "您是否願意到此工作地點上班",
                     "are you comfortable commuting to this job's location",
                     "are you comfortable working in an onsite setting"}:
             # 现场办公许可只适用于实际位于香港的职位。
             if not re.search(r"\bhong kong\b|香港", self.location, re.I):
                 return None
-            from src.panel.profile_answers import yes_no
             return yes_no(self.preferences.get("hong_kong_onsite"), options)
         employer = re.fullmatch(r"have you ever been employed (?:at|by) (.+?)(?: before)?", text)
         if employer:
-            from src.panel.profile_answers import yes_no
             return yes_no(self.preferences.get("prior_employers", {}).get(employer[1]), options)
         language = re.fullmatch(r"what is your level of proficiency in ([a-z ]+)", text)
         if language:
@@ -180,7 +199,7 @@ class LinkedInAnswers(FieldResolver):
                 if (type(year) is int and 1900 <= year < date.today().year
                         and name.startswith(degree[1] + " of ")
                         and not re.search(r"expected|in progress|candidate", name)):
-                    return next((o for o in options if o.casefold() == "yes"), None)
+                    return yes_no(True, options)
         return None
 
     def ask(self, payload: dict, system: str | None = None) -> str | None:
@@ -188,7 +207,7 @@ class LinkedInAnswers(FieldResolver):
         instruction = system or SKILL.read_text(encoding="utf8").split("---", 2)[-1]
         if self.model == "harness":
             from src.harness.router import Router
-            result = Router(retries=1).ask("employer_answer", instruction, payload, tokens=640)
+            result = Router().ask("employer_answer", instruction, payload, tokens=640)
             return json.dumps(result, ensure_ascii=False)
         try:
             if self.client is None:
@@ -199,36 +218,23 @@ class LinkedInAnswers(FieldResolver):
             return None
         return reply.content if isinstance(reply.content, str) else None
 
-    def experience(self, request: Request, spec: FieldSpec) -> str | None:
-        # 用户直接确认的技能年数优先。普通技能经验不能替代明确要求的全职经历。
-        years = self.preferences.get("skill_years", {}).get(request.topic)
-        if request.scope in {"work", "general"} and type(years) is int and years >= 0:
-            if years == 0 and request.threshold is None and spec.kind in {"text", "number"}:
-                return "0"
-            return duration_answer(request, years * 12, spec.kind, spec.options)
-        if LOCAL_ONLY.search(request.topic) or PRIVATE.search(request.topic):
-            return None
-        selected = [i for i, row in enumerate(self.records) if corroborated(request, row)]
-        candidates = [{"id": i, "category": row.category, "summary": row.summary}
-                      for i, row in enumerate(self.records) if i not in selected and eligible(request, row)]
-        if candidates:
-            raw = self.ask(dict(mode="experience", topic=request.topic, scope=request.scope, records=candidates))
-            try:
-                data = json.loads(raw or "{}")
-            except ValueError:
-                data = {}
-            if isinstance(data, dict) and set(data) == {"experience"}:
-                additional = data["experience"]
-                if select_months(request, self.records, additional) and not set(selected).intersection(additional):
-                    selected.extend(additional)
-        months = select_months(request, self.records, selected)
-        if months is None:
-            return None
-        self.report(f"经历核对 · {request.topic} · {len(selected)} 段，合并后 {months} 个月")
-        return duration_answer(request, months, spec.kind, spec.options)
-
     def resolve(self, question: str, options: list[str], kind: str, spec: FieldSpec) -> str | list[str] | None:
         name = question.strip(" *:：.").casefold()
+        if re.search(r"\b(?:convict\w*|crime|criminal|sanctions?|relatives?|family members?)\b", question, re.I):
+            value = self.profile.get("confirmed_answers", {}).get(spec.title)
+            return value if kind in {"select", "radio"} and value in options else None
+        if kind in {"text", "textarea", "number"}:
+            notice = self.notice(question, numeric=spec.format == "number")
+            if notice is not None:
+                return notice
+        if kind in {"textarea", "text", "url"} and PROFILE_LINK.fullmatch(name):
+            url = self.profile.get("personal_information", {}).get("linkedin")
+            if isinstance(url, str) and re.fullmatch(r"https://(?:www\.)?linkedin\.com/in/[\w%.-]+/?", url, re.I):
+                return url
+            return None
+        if spec.format == "monthly_hkd":
+            amount = monthly_salary("expected monthly salary", self.preferences)
+            return f"HKD {amount} per month" if amount else None
         if kind in {"textarea", "text", "url"} and name in {"add your portfolio link", "portfolio link"}:
             # 作品集只用 YAML 已提供的个人链接，不能让模型编造 URL。
             info = self.profile.get("personal_information", {})
@@ -237,7 +243,7 @@ class LinkedInAnswers(FieldResolver):
         if kind == "textarea" and name in {"summary", "professional summary"}:
             return supplement(self.profile, "Summarize your professional experience relevant to this role.",
                               [], kind, lambda system, data: self.ask(data, system), role=self.title,
-                              max_length=spec.max_length, required=spec.required)
+                              max_length=spec.max_length, required=spec.required, description=self.description, trace=self.trace)
         if cover_letter_field(question, kind):
             if self.letter is None:
                 return None
@@ -248,18 +254,14 @@ class LinkedInAnswers(FieldResolver):
         confirmed = self.confirmed_field(question, options, kind)
         if confirmed is not None:
             return confirmed
-        if re.fullmatch(r"您(?:目前)?有多少年工程[师師]工作[经經][验驗][?？]?", question):
-            return supported_answer("How many years of engineering experience do you have?", options,
-                                    "number" if kind == "text" else kind, profile=self.profile)
-        request = experience_request(question)
-        if request:
-            mode = "number" if kind == "text" else kind
-            local = supported_answer(question, options, mode, profile=self.profile)
-            if local is not None:
-                return local
-            result = self.experience(request, spec)
-            if result is not None or request.scope in {"full-time", "professional"} or request.threshold is not None:
-                return result
+        if duration_field(question):
+            result, trace = decide(self.profile, replace(spec, title=question),
+                                   lambda system, data: self.ask(data, system), self.title, self.description, audit=self.trace)
+            self.report(f"年限核对 · {trace}" + (f" · 年限 {result}" if result else " · 未匹配"))
+            return result
+        known = self.profile.get("confirmed_answers", {}).get(spec.title)
+        if kind in {"select", "radio"} and isinstance(known, str) and known in options:
+            return known
         explicit = profile_answer(self.profile, question, options, kind)
         if explicit is not None:
             return explicit
@@ -270,38 +272,19 @@ class LinkedInAnswers(FieldResolver):
             amount = monthly_salary(question, self.preferences)
             if amount is not None:
                 return amount
+        value = resolve_intent(spec, self.profile, lambda system, data: self.ask(data, system))
+        if value is not None:
+            return value
         if re.fullmatch(r"are you currently employed\??", question, re.I):
             employed = self.preferences.get("employed")
             if type(employed) is bool:
                 answer = "yes" if employed else "no"
                 return next((o for o in options if o.casefold() == answer), None)
-        mode = "number" if kind == "text" and re.search(r"how many years", question, re.I) else kind
-        local = None if request else supported_answer(question, options, mode, profile=self.profile)
-        if local is not None:
-            return local
-        if self.records and kind != "url" and spec.format != "digits_only":
-            return supplement(self.profile, question, options, kind, lambda system, data: self.ask(data, system),
-                              role=self.title, max_length=spec.max_length, max_choices=spec.max_choices,
-                              required=spec.required)
-        if (mode in {"number", "url"} or spec.format == "digits_only" or LOCAL_ONLY.search(question)
-                or len(question) > 500
-                or len(options) > 40 or any(len(o) > 160 for o in options)
-                or PRIVATE.search(" ".join([question, *options]))):
-            return None
-        evidence = facts(self.path)
-        if not evidence:
-            return None
-        payload = dict(spec.payload(), role=self.title[:100], facts=evidence)
-        raw = self.ask(payload)
-        if raw is None:
-            return None
-        # 代码只对应本题的选项顺序。模型不能直接选择 DOM 控件。
-        codes = spec.codes()
-        value = validate_reply(raw, list(codes), kind, evidence)
-        if isinstance(value, list):
-            if spec.max_choices is not None and len(value) > spec.max_choices:
-                return None
-            return [codes[code] for code in value]
-        if kind in {"select", "radio"} and value is not None:
-            return codes[value]
-        return value
+        if kind != "url" and spec.format != "digits_only":
+            result = supplement(self.profile, question, options, kind, lambda system, data: self.ask(data, system),
+                                role=self.title, description=self.description, max_length=spec.max_length, max_choices=spec.max_choices,
+                                required=spec.required, trace=self.trace)
+            if spec.format == "text" and isinstance(result, str) and not TENURE.search(question):
+                self.generated_text[spec.title] = result
+            return result
+        return None

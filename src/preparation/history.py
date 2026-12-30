@@ -6,7 +6,7 @@ import sqlite3
 from contextlib import closing
 from datetime import date, datetime, timezone
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from src.utils.job import Job, unidentified_card
 
@@ -15,6 +15,20 @@ DEFAULT_HISTORY = Path("data_folder/job_history.sqlite3")
 
 
 def onsite_eligible(job):
+    if job.platform == "ctgoodjobs":
+        from src.frontend.catalog import checked_detail
+        from src.frontend.ctgoodjobs import accepts, APPLY_HOST
+        key = job.get_platform_data("job_id", "")
+        target = job.get_platform_data("apply_url") or ""
+        if job.apply_method != "ctgoodjobs" or not accepts(target):
+            return False
+        try:
+            checked_detail("ctgoodjobs", {"url": job.link, "id": key})
+        except ValueError:
+            return False
+        parsed = urlsplit(target)
+        return (parsed.hostname == APPLY_HOST and not parsed.fragment
+                and parse_qs(parsed.query, keep_blank_values=True).get("m_jobid") == [key])
     expected = {"jobsdb": "Quick Apply", "linkedin": "Easy Apply"}
     if job.platform not in expected or job.apply_method != expected[job.platform]:
         return False
@@ -74,7 +88,7 @@ class JobHistory:
             db.execute("BEGIN IMMEDIATE")
             for job in jobs:
                 job_id = job.get_platform_data("job_id", "")
-                if job.platform not in {"jobsdb", "linkedin"} or not re.fullmatch(r"[0-9]+|unidentified-[0-9a-f]{64}", job_id):
+                if job.platform not in {"jobsdb", "linkedin", "ctgoodjobs"} or not re.fullmatch(r"[0-9]+|unidentified-[0-9a-f]{64}", job_id):
                     raise ValueError("职位缺少可归档的平台或数字 ID")
                 key = (job.platform, job_id)
                 # 仅导入带日期的历史记录。浏览器看到 Applied 不能推断申请日期。

@@ -268,7 +268,10 @@ def parse_page(root: HtmlElement, url: str) -> dict:
     match = JOB.fullmatch(path)
     title = _first(root, ".//title").lower()
     heading = _first(root, ".//h1").lower()
-    if ("just a moment" in title or "access denied" in title or "verify you are human" in heading
+    # 中文验证页可能没有 challenge-form，不能把它误判成搜索结果加载中。
+    verification = (title.startswith(("请稍候", "請稍候", "請稍等")) and
+                    re.search(r"安全[验驗][证證]|cloudflare", _text(root), re.I))
+    if (verification or "just a moment" in title or "access denied" in title or "verify you are human" in heading
             or root.xpath(".//*[@id='challenge-form' or @id='cf-challenge-running']")):
         result["stage"] = "blocked"
     elif re.search(r"(?:job|position).*(?:expired|no longer available)|職位已(?:過期|失效)", heading):

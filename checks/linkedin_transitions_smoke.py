@@ -13,6 +13,8 @@ from selenium.webdriver.remote.webelement import WebElement
 from selenium.webdriver.support.ui import WebDriverWait
 
 from checks.linkedin_upload_smoke import PAGE
+from src.linkedin.profile_cards import check_cards
+from src.panel.linkedin_answers import LinkedInAnswers
 from src.linkedin.review import Package, ReviewTrace, review
 from src.live_cli import _resolve_chrome_service
 from src.preparation.history import JobHistory
@@ -56,6 +58,13 @@ resume = function(done) {
     originalResume(done);
 };
 questions = function() {
+    if (mode === 'profile') {
+        screenName = 'work';
+        step('<div>Work experience</div><div>Your title</div><div>Developer</div><div>Company</div>' +
+             '<div>Example</div><div>Dates of employment</div><div>8 / 2025 - Present</div>' +
+             '<button>Add work experience</button><button onclick="educationPage()">Next</button>');
+        return;
+    }
     screenName = 'years';
     step('<h3>Additional questions</h3><label for="years">Years?</label>' +
          '<input id="years" type="number" required><button onclick="proceed()">Next</button>');
@@ -67,6 +76,12 @@ questions = function() {
         };
     }
 };
+function educationPage() {
+    screenName = 'school';
+    step('<div>Education</div><div>School</div><div>University</div><div>Degree</div><div>Master</div>' +
+         '<div>Dates attended</div><div>9 / 2024 - 11 / 2025</div>' +
+         '<button>Add education</button><button onclick="last()">Next</button>');
+}
 function proceed() {
     if (document.getElementById('years').value !== '2') throw Error('Answer mismatch');
     if (mode === 'invalid') {
@@ -117,11 +132,34 @@ function nextGroup(i) {
 }
 function last() {
     screenName = 'months';
+    if (mode === 'field-error' || mode.startsWith('repair') || mode === 'filtered') {
+        step('<h3>Additional questions</h3><div><input aria-label="Expected salary" type="text" required></div>' +
+             '<div id="notice"><input aria-label="Notice period" type="text" required></div>' +
+             '<button onclick="summary()">Review</button>');
+        if (mode === 'filtered') {
+            const input = document.querySelector('#notice input');
+            input.oninput = () => input.value = input.value.replace(/\D/g, '');
+        }
+        return;
+    }
     step('<h3>Additional questions</h3><input aria-label="Months?" type="number" required>' +
          '<button onclick="summary()">Review</button>');
 }
 function summary() {
-    if (main.querySelector('input').value !== '4') throw Error('Missing answer');
+    if (mode === 'field-error' || mode.startsWith('repair') || mode === 'filtered') {
+        const box = document.getElementById('notice');
+        if (mode === 'repair-remount') {
+            const old = box.querySelector('input');
+            old.replaceWith(old.cloneNode(true));
+        }
+        const input = box.querySelector('input');
+        if (main.querySelector('input').value !== '10000') throw Error('Other field changed');
+        if (input.value !== '14' || mode === 'repair-rejected') {
+            box.insertAdjacentHTML('beforeend','<p><span>Invalid input</span></p>');
+            input.oninput = () => box.querySelector('p')?.remove();
+            return;
+        }
+    } else if (main.querySelector('input').value !== '4') throw Error('Missing answer');
     screenName = 'review';
     step('<h3>Review your application</h3><p>Example / Engineer</p><p>Resume.pdf</p>' +
          '<button onclick="finish()">Submit application</button>');
@@ -137,8 +175,11 @@ function finish(){
 """
 
 EXPECTED = {"remount": "SUCCESS", "complete": "SUCCESS", "replace": "SUCCESS", "delay": "SUCCESS", "groups": "SUCCESS",
-            "rollback": "NEEDS_REVIEW", "rollback-replace": "NEEDS_REVIEW",
-            "invalid": "NEEDS_REVIEW", "stuck": "NEEDS_REVIEW", "decline": "NEEDS_REVIEW", "unknown": "UNKNOWN"}
+            "repair": "SUCCESS", "repair-rejected": "NEEDS_REVIEW",
+            "repair-remount": "SUCCESS", "filtered": "SUCCESS",
+            "profile": "SUCCESS", "rollback": "NEEDS_REVIEW", "rollback-replace": "NEEDS_REVIEW",
+            "field-error": "NEEDS_REVIEW", "invalid": "NEEDS_REVIEW", "stuck": "NEEDS_REVIEW",
+            "decline": "NEEDS_REVIEW", "unknown": "UNKNOWN"}
 
 
 def run_case(driver: webdriver.Chrome, root: Path, case: str, output: Path) -> None:
@@ -188,8 +229,18 @@ def run_case(driver: webdriver.Chrome, root: Path, case: str, output: Path) -> N
             patch.object(type(driver), "current_url", new_callable=PropertyMock, return_value=job.link), \
             patch.object(WebElement, "click", record), patch("src.linkedin.review.WebDriverWait", short_wait):
         trace = ReviewTrace(report=report, confirm=lambda: case != "decline")
-        result = review(driver, history, package, True, 1, trace=trace,
-                        answers={"Years?": "2", "Months?": "4", "Use Python?": "Yes", "Use Rust?": "No"})
+        if case == "profile":
+            profile = {"experience_details": [dict(position="Developer", company="Example", employment_period="08/2025 - Now")],
+                       "education_details": [dict(institution="University", education_level="Master",
+                                                  start_date="09/2024", year_of_completion=2025, month_of_completion=11)]}
+            trace.check_profile = lambda section, text: check_cards(section, text, profile)
+        resolver = None
+        if case.startswith("repair") or case == "filtered":
+            resolver = LinkedInAnswers("Engineer", "mock", messages.append, Path("unused-test-profile"))
+            resolver.profile["availability"] = {"notice_period": "Within two weeks"}
+        result = review(driver, history, package, True, 1, trace=trace, resolver=resolver,
+                        answers={"Years?": "2", "Months?": "4", "Use Python?": "Yes", "Use Rust?": "No",
+                                 "Notice period": "Within two weeks", "Expected salary": "10000"})
         capture("end")
         actions, uploads, sends = driver.execute_script("return [clicks,uploads,sends]")
         if case.startswith("rollback"):
@@ -200,8 +251,11 @@ def run_case(driver: webdriver.Chrome, root: Path, case: str, output: Path) -> N
     (output / "result.json").write_text(json.dumps(record_data, ensure_ascii=False, indent=2), encoding="utf8")
     print(case, result, status, actions, trace.reason, flush=True)
     assert result == EXPECTED[case], record_data
-    assert len(actions) == len(set(actions)) and uploads == 1
-    if case in {"unknown", "remount", "complete", "replace", "delay", "groups"}:
+    if case.startswith("repair"):
+        assert actions.count("months / Review") == 2
+        assert sum("已修正并回读" in message for message in messages) == 1
+    assert len(actions) == len(set(actions)) + int(case.startswith("repair")) and uploads == 1
+    if case in {"unknown", "remount", "complete", "replace", "delay", "groups", "profile", "repair", "repair-remount", "filtered"}:
         assert sends == 1 and not history.reserve("linkedin", "42", 10)
         assert status == ("UnknownSubmission" if case == "unknown" else "Applied")
     elif case.startswith("rollback"):
@@ -210,6 +264,9 @@ def run_case(driver: webdriver.Chrome, root: Path, case: str, output: Path) -> N
     else:
         assert sends == 0 and status == "Easy Apply"
         expected_reason = {"invalid": "Invalid input", "stuck": "未识别到下一页", "decline": "未获得本次提交确认"}
+        if case in {"field-error", "repair-rejected"}:
+            expected_reason[case] = "Invalid input · Notice period"
+            assert all(s not in trace.reason for s in ("Expected salary", "10000", "Two weeks"))
         assert expected_reason[case] in trace.reason, trace.reason
     if case == "complete":
         assert actions == ["entry / Easy Apply", "contact / Next", "resume / Upload resume",
@@ -225,8 +282,9 @@ def main() -> None:
     output = OUTPUT / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     output.mkdir(parents=True)
     print(output, flush=True)
-    cases = sys.argv[1:] or ["complete", "complete", "invalid", "stuck", "decline", "unknown",
-                             "remount", "rollback", "rollback-replace"]
+    cases = sys.argv[1:] or ["complete", "complete", "invalid", "field-error", "stuck", "decline", "unknown",
+                             "remount", "rollback", "rollback-replace", "profile", "repair", "repair-rejected",
+                             "repair-remount", "filtered"]
     with webdriver.Chrome(service=_resolve_chrome_service(), options=options) as driver:
         for i, case in enumerate(cases, 1):
             if case not in EXPECTED:

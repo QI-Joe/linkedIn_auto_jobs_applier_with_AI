@@ -35,6 +35,33 @@ def read_job_tiles(driver: WebDriver) -> list[WebElement]:
     return containers[0].find_elements(By.CLASS_NAME, "jobs-search-results__list-item")
 
 
+class ApplicationsClosed(Exception):
+    """当前职位已明确停止接收申请，不应排入技术重试。"""
+
+
+def closed_header(text: str) -> bool:
+    # 只读职位首屏独立提示，避免把正文或推荐列表的状态算在当前岗位上。
+    for line in text.splitlines()[:30]:
+        label = " ".join(line.casefold().split()).rstrip(".。")
+        if label in {"about the job", "similar jobs", "more jobs", "关于职位", "關於職位", "相似职位", "類似職缺"}:
+            break
+        if label in {"not currently accepting applications", "no longer accepting applications",
+                     "暂不接受申请", "暫不接受申請", "不再接受申请", "不再接受申請"}:
+            return True
+    return False
+
+
+def application_entry(driver: WebDriver) -> WebElement | bool:
+    try:
+        main = driver.find_elements(By.CSS_SELECTOR, 'main, [role="main"]')
+        visible = [node for node in main if node.is_displayed()]
+        if len(visible) == 1 and closed_header(visible[0].text):
+            raise ApplicationsClosed
+        return easy_apply_button(driver)
+    except StaleElementReferenceException:
+        return False
+
+
 # 下列选择器只面向当前职位及唯一可见的申请弹窗。
 def easy_apply_button(driver: WebDriver) -> WebElement | bool:
     # 独立职位页会在首屏加载后替换按钮。让 WebDriverWait 重新定位，不重试点击。
@@ -66,6 +93,17 @@ def dialog_step(driver: WebDriver) -> tuple[WebElement, str, WebElement] | bool:
         return False
 
 
+def profile_section(dialog: WebElement) -> str:
+    # 这两页常只有编辑按钮，没有 input。不能把只剩 Next 的加载框当作履历页。
+    headings = dialog.text.splitlines()
+    for name in ("Work experience", "Education"):
+        if name in headings and any(
+                b.is_displayed() and b.text.strip() == "Add " + name.lower()
+                for b in dialog.find_elements(By.TAG_NAME, "button")):
+            return name
+    return ""
+
+
 def step_key(dialog: WebElement, label: str) -> tuple[str, ...]:
     # 连续两步都可能叫 Next。只取结构和问题文本，不记录电话、邮箱和答案。
     parts = [label]
@@ -81,7 +119,10 @@ def step_key(dialog: WebElement, label: str) -> tuple[str, ...]:
         for node in group.find_elements(By.XPATH, './preceding-sibling::*[1][self::p] | ./p[1]'):
             if node.is_displayed():
                 parts.append(node.text.strip())
-    for node in dialog.find_elements(By.CSS_SELECTOR, "input,select,textarea"):
+    controls = dialog.find_elements(By.CSS_SELECTOR, "input,select,textarea")
+    if not controls and label in {"Next", "Review"}:
+        parts.append(profile_section(dialog))
+    for node in controls:
         parts.append(node.get_attribute("type") or node.tag_name)
         if node.get_attribute("aria-labelledby") or node.get_attribute("aria-label"):
             parts.append(node.accessible_name)
@@ -101,7 +142,7 @@ def changed_step(driver: WebDriver, previous: tuple[str, ...]) -> bool:
                 item.is_displayed() for item in dialog.find_elements(By.CSS_SELECTOR, '[aria-busy="true"]')):
             return False
         if label != "Submit application" and not (resume_step(dialog) or dialog.find_elements(
-                By.CSS_SELECTOR, 'input:not([type=hidden]),select,textarea')):
+                By.CSS_SELECTOR, 'input:not([type=hidden]),select,textarea') or profile_section(dialog)):
             return False
         return step_key(dialog, label) != previous
     except StaleElementReferenceException:
@@ -129,8 +170,14 @@ class InvalidAnswer(ValueError):
 
 def invalid_message(dialog: WebElement) -> bool:
     # LinkedIn 有些数字题渲染为普通文本框，点 Review 后才显示纯文本错误。
-    if any(line.strip().casefold() == "invalid input" for line in dialog.text.splitlines()):
+    if any(re.fullmatch(r"invalid input\.?", line.strip(), re.I) for line in dialog.text.splitlines()):
         return True
+    # 常驻的 Numbers only 只是格式提示，仅在错误容器中作为校验失败。
+    for alert in dialog.find_elements(By.CSS_SELECTOR, '[role=alert], [aria-live=assertive]'):
+        if alert.is_displayed() and re.fullmatch(
+                r"(?:(?:please )?enter (?:a )?(?:valid |whole )?(?:number|integer)|(?:numbers|digits) only)\.?",
+                alert.text.strip(), re.I):
+            return True
     # 表单框架也可把告警挂在弹窗旁边。只核对紧邻的可见告警，排除页面其他内容。
     alerts = dialog.find_elements(By.XPATH, './following-sibling::*[1][@role="alert"]')
     return any(node.is_displayed() and node.text.strip().casefold() == "invalid input" for node in alerts)

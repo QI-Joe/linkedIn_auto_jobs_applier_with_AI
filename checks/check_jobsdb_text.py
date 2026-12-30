@@ -1,8 +1,10 @@
 """不接触真实账号，检查 JobsDB 材料与工作台之间的边界。"""
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
+from selenium.webdriver.common.keys import Keys
 
 from checks.check_harness_materials import sample_pdf
 from src.harness.prepare import job_identity, save
@@ -64,14 +66,18 @@ class TextApplicationTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(DocumentCheck):
                 save(self.record, {**self.manifest, key: value})
                 job_documents(self.job)
-        for item in ({"action": "review"}, {"evidence": []}, {"audit": {"eligibility": "check"}},
-                     {"reason": "粤语要求需另核对，待确认"}):
+        for item in ({"action": "review"}, {"evidence": []}, {"audit": {"eligibility": "check"}}):
             with self.subTest(item=item), self.assertRaises(DocumentCheck):
                 original = self.screen
                 self.screen = dict(original, **item)
                 self.seal()
                 self.screen = original
                 job_documents(self.job)
+
+    def test_language_note_does_not_override_a_valid_package(self) -> None:
+        self.screen["reason"] = "粤语要求需另核对，待确认"
+        self.seal()
+        self.assertEqual(job_documents(self.job), (self.resume, self.body))
 
     def test_new_assessment_cannot_be_overridden_by_old_draft(self) -> None:
         save(self.folder / "assessment.json", dict(action="review"))
@@ -96,6 +102,62 @@ class TextApplicationTests(unittest.TestCase):
         self.seal()
         with self.assertRaisesRegex(DocumentCheck, "页数"):
             job_documents(self.job)
+
+    def letter_page(self, previous: str, *, modern: bool = True) -> tuple[Mock, Mock]:
+        driver = Mock(current_url="https://hk.jobsdb.com/job/123/apply")
+        box, radio = Mock(), Mock()
+        radio.is_selected.return_value = True
+        driver.find_elements.side_effect = lambda by, selector: (
+            [radio] if "method-change" in selector else [box])
+        attrs = {"data-testid": "coverLetterTextInput"} if modern else {"name": "coverLetter"}
+        box.get_attribute.side_effect = attrs.get
+        box.value = previous
+        box.get_property.side_effect = lambda name: box.value if name == "value" else 2000
+
+        def type_text(*args: str) -> None:
+            box.value = args[-1] if args[:-1] == (Keys.CONTROL, "a", Keys.NULL) else box.value + args[-1]
+
+        box.send_keys.side_effect = type_text
+        return driver, box
+
+    def test_prefill_replaced_and_backed_up_even_for_same_job(self) -> None:
+        for text in ("上次手写的信\n第二段", "Dear Example, applying for Data Engineer", "  \n"):
+            with self.subTest(text=text):
+                driver, box = self.letter_page(text, modern=text.startswith("Dear"))
+                path = write_letter(driver, "123", self.body, job=self.job)
+                self.assertEqual(path, self.folder / "previous-letters" / (sha256(text.encode()).hexdigest() + ".txt"))
+                self.assertEqual(path.read_bytes(), text.encode())
+                self.assertEqual(box.value, self.body)
+                self.assertIsNone(write_letter(driver, "123", self.body, job=self.job))
+                box.send_keys.assert_called_once_with(Keys.CONTROL, "a", Keys.NULL, self.body)
+                box.value = text
+                self.assertEqual(write_letter(driver, "123", self.body, job=self.job), path)
+                self.assertEqual(path.read_bytes(), text.encode())
+
+    def test_invalid_backup_or_concurrent_change_stops_before_writing(self) -> None:
+        driver, box = self.letter_page("old")
+        folder = self.folder / "previous-letters"
+        folder.mkdir()
+        path = folder / (sha256(b"old").hexdigest() + ".txt")
+        path.write_bytes(b"other")
+        with self.assertRaisesRegex(DocumentCheck, "备份与原文不一致"):
+            write_letter(driver, "123", self.body, job=self.job)
+        self.assertEqual(path.read_bytes(), b"other")
+        box.get_property.side_effect = [2000, "first", "user edit"]
+        with self.assertRaisesRegex(DocumentCheck, "发生变化"):
+            write_letter(driver, "123", self.body, job=self.job)
+        box.send_keys.assert_not_called()
+
+    def test_wrong_job_and_rolled_back_letter_never_pass(self) -> None:
+        driver, box = self.letter_page("old")
+        driver.current_url = "https://hk.jobsdb.com/job/456/apply"
+        with self.assertRaisesRegex(DocumentCheck, "编号不符"):
+            write_letter(driver, "456", self.body, job=self.job)
+        box.send_keys.assert_not_called()
+        driver.current_url = "https://hk.jobsdb.com/job/123/apply"
+        box.send_keys.side_effect = None
+        with self.assertRaisesRegex(DocumentCheck, "回滚"):
+            write_letter(driver, "123", self.body, job=self.job)
 
     def test_existing_text_and_max_length_are_respected(self) -> None:
         driver = Mock(current_url="https://hk.jobsdb.com/job/123/apply")

@@ -52,8 +52,15 @@ def verify_pdf(driver: WebDriver, key: str, source: Path) -> bool:
                     raise CacheConflict("站内简历菜单不是下载操作")
                 before_action()
                 button.click()
-                file = Path(tmp) / source.name
-                wait.until(lambda _: file.is_file() and file.stat().st_size > 0)
+                # 改过显示名的简历下载时也会改名。独立临时目录只接受本次唯一的 PDF。
+                def completed(_: WebDriver) -> Path | None:
+                    files = list(Path(tmp).iterdir())
+                    if len(files) != 1 or files[0].suffix.lower() != ".pdf":
+                        return None
+                    file = files[0]
+                    return file if file.is_file() and not file.is_symlink() and file.stat().st_size > 0 else None
+
+                file = wait.until(completed)
                 return digest(file) == digest(source) or signature(file) == signature(source)
             finally:
                 driver.execute_cdp_cmd("Browser.setDownloadBehavior", {"behavior": "default"})

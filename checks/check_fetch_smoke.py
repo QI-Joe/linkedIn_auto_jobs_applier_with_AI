@@ -127,22 +127,10 @@ def model_reply(stage: str, instruction: str, data: dict, **options: object) -> 
                             dict(quote="@3", fact=sql, fit="direct")],
                     resume="Software", reason="Python and SQL experience verified")
     if stage == "letter":
-        assert "correction" not in data, data.get("correction")
-        return dict(
-            opening="I am interested in keeping Python applications responsive when search requests overlap.",
-            examples=[
-                dict(fact=python, experience=facts[python].letter,
-                     connection="I would start with a test that delays an older response until after the "
-                                "latest search completes and checks which results the application displays."),
-                dict(fact=sql, experience=facts[sql].letter,
-                     connection="I would also check whether a repeated pipeline run produces duplicate "
-                                "rows and whether a failed update leaves stale results in the search index."),
-            ],
-            closing="I would welcome a conversation about how your team tests these failure cases and "
-                    "decides when a delayed request should be cancelled.")
-    if stage == "letter_audit":
-        assert set(data["facts"]) == set(facts)
-        return dict(result="approved")
+        return dict(company=data["company"], title=data["title"], paragraphs=[
+            "I am interested in keeping Python applications responsive.",
+            facts[python].letter, facts[sql].letter,
+            "I would welcome a discussion about testing these failure cases."])
     raise AssertionError(f"不应调用模型阶段 {stage}")
 
 
@@ -267,7 +255,7 @@ def run(driver: webdriver.Chrome, output: Path, site: str, failure: str = "", he
         assert prepare.call_count == int(first_upload)
         assert digest(resume) == original
         stages = [call.args[0] for call in router.ask.call_args_list]
-        assert stages == ["extract", "audit"] + (["letter", "letter_audit"] if first_upload else []), stages
+        assert stages == ["extract", "audit"] + (["letter"] if first_upload else []), stages
         assert scored == [FULL] and folded_checks == 3
         saved = db.get(site, key)
         assert saved and saved.description == FULL

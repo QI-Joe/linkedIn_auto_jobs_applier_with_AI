@@ -67,5 +67,7 @@ class ExpandTests(TestCase):
                 self.fail("未能取得重绘后的完整职位")
             wait.return_value.until.side_effect = poll
             self.assertIs(detail(driver, task, 1, card), card)
+        driver.execute_script.assert_called_once_with(
+            "arguments[0].scrollIntoView({block:'center', inline:'nearest', behavior:'instant'})", more)
         more.click.assert_called_once()
         driver.get.assert_called_once()

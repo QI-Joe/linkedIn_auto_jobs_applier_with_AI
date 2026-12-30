@@ -21,7 +21,6 @@ class DynamicTests(TestCase):
     def test_local_fields(self) -> None:
         for prompt, answer in [("Full name", "陳小明"), ("First name", "小明"), ("Last name", "陳"),
                                ("English name", None), ("Employer name", None),
-                               ("How many years of work experience do you have with Artificial Intelligence (AI)?", "3"),
                                ("Expected monthly salary (HKD)", "12345"), ("Expected annual salary (USD)", None)]:
             self.assertEqual(self.bot(prompt, [], "text"), answer, prompt)
         self.assertEqual(self.bot("Are you legally authorized to work in 香港特別行政區?", ["Yes","No"], "radio"), "Yes")
@@ -30,7 +29,13 @@ class DynamicTests(TestCase):
         self.assertIsNone(self.bot("您是否愿意到此工作地点上班？", ["是", "否"], "radio"))
         self.bot.client.invoke.assert_not_called()
 
-    @patch("src.panel.linkedin_answers.facts", return_value=["Built APIs with Flask and SQL."])
+    def test_ai_duration_is_delegated(self) -> None:
+        self.bot.ask = Mock(return_value='{"scope":"close","answer":"3"}')
+        self.assertEqual(self.bot("How many years of work experience do you have with Artificial Intelligence (AI)?",
+                                  [], "text"), "3")
+        self.assertEqual(self.bot.ask.call_count, 2)
+
+    @patch("src.panel.semantic_answers._facts", return_value=["Built APIs with Flask and SQL."])
     def test_coded_options_and_limits(self, facts: Mock) -> None:
         def choose(kind: str, answer: object, limit: int | None = None) -> object:
             self.bot.client.invoke.return_value.content = json.dumps({"answer": answer, "evidence": [0]})
@@ -48,7 +53,7 @@ class DynamicTests(TestCase):
         self.assertEqual(payload["max_choices"], 2)
         self.assertTrue(payload["required"])
 
-    @patch("src.panel.linkedin_answers.facts", return_value=["Built a Flask app."])
+    @patch("src.panel.semantic_answers._facts", return_value=["Built a Flask app."])
     def test_text_and_protected(self, facts: Mock) -> None:
         self.bot.client.invoke.return_value.content = '{"answer":"Built a Flask app.","evidence":[0]}'
         self.assertIsNone(self.bot.answer_field(FieldSpec("Describe your work", "text", [], max_length=7)))
@@ -56,7 +61,7 @@ class DynamicTests(TestCase):
         for prompt in ["Name of your current employer/company?", "Have you ever been employed at Example before?",
                        "Current salary?", "Do you agree to share your data?", "Your full name in English"]:
             self.assertIsNone(self.bot(prompt, [], "text"))
-        self.assertEqual(self.bot.client.invoke.call_count, 2)
+        self.assertEqual(self.bot.client.invoke.call_count, 4)
 
     def test_amount_guard(self) -> None:
         spec = FieldSpec("Expected monthly salary", "text", [])

@@ -8,13 +8,13 @@ import unicodedata
 from pathlib import Path
 
 from selenium.common.exceptions import (ElementNotInteractableException, ElementClickInterceptedException,
-                                         NoSuchElementException, StaleElementReferenceException)
+                                         NoSuchElementException, StaleElementReferenceException, TimeoutException)
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.remote.webelement import WebElement
 from selenium.webdriver.support.ui import Select, WebDriverWait
 from src.utils.interaction import before_action
-from src.linkedin.field_spec import FieldResolver, FieldSpec, LIMIT, OPTIONAL
+from src.linkedin.field_spec import FieldResolver, FieldSpec, LIMIT, OPTIONAL, PROFILE_LINK, duration_field
 
 
 def plain_text(value: str) -> bool:
@@ -129,6 +129,34 @@ def field_prompt(dialog: WebElement, field: WebElement) -> str:
     return (field.get_attribute("aria-label") or field.accessible_name or "").strip().rstrip("*").strip()
 
 
+def invalid_titles(dialog: WebElement) -> list[str]:
+    """仅将局部错误归给唯一控件。整页告警不推断归属，也不读取填写值。"""
+    fields = dialog.parent.execute_script(r"""
+        const box = arguments[0];
+        const controls = 'input:not([type=hidden],[type=file]),textarea,select';
+        const invalid = new Set([...box.querySelectorAll(controls)]
+            .filter(f => f.matches(':invalid,[aria-invalid=true]')));
+        for (const node of box.querySelectorAll('*')) {
+            if (node.children.length || !/^(?:invalid input|(?:please )?enter (?:a )?(?:valid |whole )?(?:number|integer)|(?:numbers|digits) only)\.?$/i.test(node.textContent.trim())
+                || !node.getClientRects().length || getComputedStyle(node).visibility !== 'visible') continue;
+            for (let group = node.parentElement; group && group !== box; group = group.parentElement) {
+                const nearby = group.querySelectorAll(controls);
+                if (nearby.length === 1) invalid.add(nearby[0]);
+                if (nearby.length) break;
+            }
+        }
+        return [...invalid];
+    """, dialog)
+    titles = []
+    for field in fields:
+        if not field.is_displayed() or field.get_attribute("type") in {"checkbox", "radio"}:
+            continue
+        title = clean(field_prompt(dialog, field))
+        if title and "@" not in title and title not in titles:
+            titles.append(title)
+    return titles[:8]
+
+
 def question_titles(dialog: WebElement) -> list[str]:
     """只回报显式题干，不使用输入值、选中项或整个弹窗正文。"""
     titles = []
@@ -174,6 +202,12 @@ return null;
 """
 
 
+def center_option(label: WebElement) -> None:
+    """长问题列表的下一项可能落在固定的 Back / Review 栏下方。"""
+    label.parent.execute_script(
+        "arguments[0].scrollIntoView({block:'center', inline:'nearest', behavior:'instant'})", label)
+
+
 @dataclass
 class Question:
     title: str
@@ -192,9 +226,12 @@ class Question:
             value = self.field.get_attribute(key)
             return value if isinstance(value, str) and re.fullmatch(r"-?\d+(?:\.\d+)?", value) else None
 
+        numeric = self.kind == "text" and (
+            self.field.get_attribute("inputmode") in ("decimal", "numeric")
+            or self.field.get_attribute("pattern") in (r"\d+", "[0-9]+", "[0-9]*", r"\d*"))
         return FieldSpec(self.title, self.kind, self.options, required,
                          int(length) if isinstance(length, str) and length.isdigit() else None,
-                         int(limit[1]) if limit else None, bound("min"), bound("max"))
+                         int(limit[1]) if limit else None, bound("min"), bound("max"), numeric)
 
     def blank(self) -> bool:
         if self.kind == "select":
@@ -254,7 +291,10 @@ class Question:
                 for name, (control, label) in zip(self.options, self.controls):
                     if (name in answer) == wanted and control.is_selected() != wanted:
                         before_action()
-                        label.click()
+                        center_option(label)
+                        # 滚动可能触发页面回填，已达到目标时不反向切换。
+                        if control.is_selected() != wanted:
+                            label.click()
             return set(self.current()) == set(answer)
         if self.current() == answer:
             return True
@@ -285,7 +325,10 @@ class Question:
                 return False
             driver.execute_cdp_cmd("Input.insertText", {"text": answer})
         elif self.kind == "radio":
-            self.controls[self.options.index(answer)][1].click()
+            control, label = self.controls[self.options.index(answer)]
+            center_option(label)
+            if not control.is_selected():
+                label.click()
         elif self.kind == "select":
             Select(self.field).select_by_visible_text(answer)
         else:
@@ -294,7 +337,15 @@ class Question:
                 self.field.send_keys(Keys.CONTROL, "a", Keys.NULL, answer)
             else:
                 self.field.send_keys(answer)
-        return self.current() == answer
+        if self.current() == answer:
+            return True
+        if self.kind not in {"text", "number", "textarea"}:
+            return False
+        # 文本控件延迟回显时只等一次，不能直接重复输入。
+        try:
+            return WebDriverWait(self.field.parent, 1, poll_frequency=0.15).until(lambda _: self.matches(answer))
+        except TimeoutException:
+            return False
 
 
 def clean(text: str) -> str:
@@ -351,7 +402,7 @@ def read_question(dialog: WebElement, field: WebElement, kind: str) -> Question:
             raise ValueError("题组控件不一致或没有唯一标签")
         title = group_title(dialog, group, {clean(row[3]) for row in rows}, len(rows))
         if kind == "checkbox" and len(rows) == 1:
-            raise ValueError("单独勾选或声明需人工确认")
+            raise ValueError("单独勾选或声明需人工确认" + (f" · {title[:120]}" if title and "@" not in title else ""))
         controls = [(row[0], row[1]) for row in rows]
         labels = [" ".join(row[2].split()) for row in rows]
         return Question(title, kind, field, labels, controls)
@@ -405,14 +456,30 @@ def plan_fields(dialog: WebElement, questions: list[Question], answers: dict[str
     planned = []
     for q in questions:
         spec = q.describe(dialog)
+        # 部分雇主将照片渲染成普通文本框。不要向它写入缓存或模型生成的文字。
+        label = OPTIONAL.sub("", q.title).strip(" :：*").casefold()
+        if q.kind in {"text", "url", "textarea"} and label in {
+                "photo", "profile photo", "profile picture", "照片", "个人照片", "個人照片"}:
+            if spec.required is False and q.blank():
+                outcome = "选填照片留空"
+                if report:
+                    report(f"{q.kind} · {outcome} · {q.title[:100]}")
+            else:
+                outcome = "照片必填、必填状态未知或已有内容，需人工核对"
+                errors.append(f"{q.kind} · {q.title[:120]} · {outcome}")
+            if isinstance(resolver, FieldResolver):
+                resolver.record(spec, outcome)
+            continue
         # 身份字段只用最新本机资料，防止旧岗位的英文名覆盖偏好。
-        identity = re.search(r"\bname\b|surname|姓名|^(姓|名)$", q.title, re.I)
+        identity = re.search(r"\bname\b|surname|姓名|^(姓|名)$", q.title, re.I) or PROFILE_LINK.fullmatch(label)
         value = None
-        recalculate = re.search(r"多少年|\byears?\b.*\bexperience\b|\bexperience\b.*\byears?\b", q.title, re.I)
+        recalculate = duration_field(q.title)
         if not identity and not recalculate and not resume_text_field(q.title, q.kind):
             value = (answers.lookup(q.title, q.kind, q.options) if isinstance(answers, ConfirmedAnswers)
                      else answers.get(q.title))
         source = "已确认缓存"
+        if isinstance(value, str) and not spec.accepts_text(value):
+            value = None
         if value is None and resolver:
             source = "答题器"
             if isinstance(resolver, FieldResolver):
@@ -436,6 +503,37 @@ def plan_fields(dialog: WebElement, questions: list[Question], answers: dict[str
     return planned
 
 
+def repair_rejected(dialog: WebElement, expected: list[tuple[Question, Answer]], resolver: Resolver | None,
+                    rejected: list[str], repaired: set[str], report: Callable[[str], None]) -> bool:
+    """只改有局部报错、且仍为原答案的题。每题一次，不重写其他字段。"""
+    if not isinstance(resolver, FieldResolver) or not rejected or repaired.intersection(rejected):
+        return False
+    if any(not q.matches(value) for q, value in expected):
+        return False
+    replacements = []
+    for index, (q, previous) in enumerate(expected):
+        if q.title not in rejected:
+            continue
+        if q.kind not in {"text", "number", "textarea"} or not isinstance(previous, str):
+            return False
+        spec = q.describe(dialog)
+        value = resolver.repair_field(spec, previous)
+        if not value or value == previous or not q.valid(value) or not spec.accepts_text(value):
+            resolver.record(spec, "平台拒绝，缺少可验证的替代格式")
+            return False
+        replacements.append((index, q, spec, value))
+    if len(replacements) != len(rejected):
+        return False
+    for index, q, spec, value in replacements:
+        if not q.matches(expected[index][1]) or not q.write(value):
+            return False
+        expected[index] = (q, value)
+        repaired.add(q.title)
+        resolver.record(spec, "平台拒绝后已修正并回读")
+        report(f"已修正并回读 · {q.title[:100]}")
+    return all(q.matches(value) for q, value in expected)
+
+
 def rebind_questions(dialog: WebElement, specs: list[FieldSpec]) -> list[Question]:
     """受控组件会在选择后重建 radio。只接受原弹窗中整页题目、顺序和约束完全相同的情况。"""
     fields = dialog.find_elements(By.CSS_SELECTOR, 'input:not([type=hidden]):not([type=file]),select,textarea')
@@ -457,7 +555,8 @@ def rebind_questions(dialog: WebElement, specs: list[FieldSpec]) -> list[Questio
 def complete_step(dialog: WebElement, answers: dict[str, Answer], resume: bool,
                   resolver: Resolver | None = None, issues: list[str] | None = None,
                   expected: list[tuple[Question, Answer]] | None = None,
-                  report: Callable[[str], None] | None = None, *, company: str = "") -> bool:
+                  report: Callable[[str], None] | None = None, *, company: str = "",
+                  snapshot: list[FieldSpec] | None = None) -> bool:
     """整页识别、整页决策、最后才写入并回读，任何未知必填项都阻止 Next。"""
     errors = issues if issues is not None else []
     fields = dialog.find_elements(By.CSS_SELECTOR, 'input:not([type=hidden]):not([type=file]),select,textarea')
@@ -518,6 +617,8 @@ def complete_step(dialog: WebElement, answers: dict[str, Answer], resume: bool,
     # 仅处理普通雇主问题，联系方式和简历页保持原有更严格的校验。
     can_rebind = not resume and len(fields) == sum(len(q.controls) or 1 for q in questions.values())
     specs = [q.describe(dialog) for q in questions.values()] if can_rebind else []
+    if snapshot is not None:
+        snapshot.extend(specs)
 
     def refresh(done: int) -> None:
         if not specs:
@@ -541,6 +642,19 @@ def complete_step(dialog: WebElement, answers: dict[str, Answer], resume: bool,
                 previous = q.current()
             try:
                 verified = q.write(value)
+                if (not verified and specs and isinstance(resolver, FieldResolver)
+                        and q.kind in {"text", "number"} and isinstance(value, str)
+                        and q.current() in ("", previous)):
+                    # 部分数字控件静默滤掉单位，导致没有机会进入 Review 的校验流程。
+                    spec = q.describe(dialog)
+                    alternative = resolver.repair_field(spec, value)
+                    if (alternative and alternative != value and spec.accepts_text(alternative)
+                            and q.valid(alternative) and re.fullmatch(r"\d+(?:\.\d+)?", alternative)):
+                        verified = q.write(alternative)
+                        if verified:
+                            value = alternative
+                            planned[index] = (q, value)
+                            resolver.record(spec, "回显不符，已用数字格式重新核对")
             except StaleElementReferenceException:
                 # 写入可能已经发生，禁止补点。只在新控件保留了目标答案时继续。
                 refresh(index + 1)
